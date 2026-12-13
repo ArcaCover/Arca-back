@@ -120,15 +120,25 @@ describe("adaptScore evidence", () => {
     expect(view.decisionWithheld).toBe(true);
   });
 
+  it("never names the commercial lawyer directory, in the cards or in the notice", () => {
+    const result = structuredClone(base);
+    Object.assign(result.signals.avvo, { A1_avgRating: 9.2, A3_avgReviewRating: 4.8, A3_totalReviews: 31,
+      A6_hasAwards: true, A6_awardsCount: 1, A6_topAward: "Clients' Choice" });
+    result.sources.avvo = { ...result.sources.avvo, status: "partial" };
+    const view = adaptScore(result, "PARTIAL");
+    expect(view.signals.filter(({ source }) => source === "Lawyer review directory").length).toBeGreaterThan(0);
+    expect(JSON.stringify(view)).not.toMatch(/avvo/i);
+  });
+
   it("says in plain words what each missing source did", () => {
     expect(adaptScore(withSources({ avvo: skipped }), "PARTIAL").evidence).toEqual({
-      kind: "limited", gaps: ["We could not look your firm up on Avvo."],
+      kind: "limited", gaps: ["We could not look your firm up in the lawyer review directory."],
     });
     expect(adaptScore(withSources({ bar: skipped, avvo: skipped }), "PARTIAL").evidence.gaps).toEqual([
-      "We could not look your firm up in the Florida Bar register or on Avvo.",
+      "We could not look your firm up in the Florida Bar register or in the lawyer review directory.",
     ]);
     expect(adaptScore(withSources({ bar: failed, avvo: { ...failed, status: "timeout" } }), "PARTIAL").evidence.gaps).toEqual([
-      "The Florida Bar register and Avvo did not answer.",
+      "The Florida Bar register and the lawyer review directory did not answer.",
     ]);
     expect(adaptScore(withSources({
       website: { ...base.sources.website, status: "partial" },
@@ -137,7 +147,7 @@ describe("adaptScore evidence", () => {
     }), "PARTIAL").evidence.gaps).toEqual([
       "We could only read part of your website.",
       "The Florida Bar register did not answer.",
-      "Avvo answered only in part.",
+      "The lawyer review directory answered only in part.",
     ]);
   });
 
