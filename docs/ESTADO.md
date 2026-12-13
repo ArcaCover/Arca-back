@@ -1,8 +1,25 @@
-# Estado — 2026-12-04
+# Estado — 2026-12-13
 
 Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE.md`, no aquí.
 
 ## Dónde está el trabajo
+
+- Rama `claude/intelligent-knuth-2wps62` (Prompt 29, sin nombrar Avvo en pantalla), sobre `main`. Sin PR todavía.
+
+## Hecho (Prompt 29)
+
+- `views.ts`: Avvo pasa a "Lawyer review directory" (fuente de las tarjetas A1, A3, A6) y "the lawyer review directory" /
+  "in the lawyer review directory" en el aviso de evidencia. El Florida Bar sigue nombrado.
+- PDF (`quick-scan.ts`): tenía sus propios textos con "Avvo" (lista de fuentes y pie); corregidos. Comprobado con un PDF
+  renderizado de verdad (`pdftotext`): ninguna mención.
+- Tests: `adapt.test.ts` y `report.test.ts` (nuevo caso: ni la vista ni el PDF nombran la marca). Contratos `0.7.1`
+  (solo cadenas, ningún tipo). Fallan solo los 33 conocidos de Chromium/`infra/aws`.
+
+## Lo que hace falta de una persona (Prompt 29)
+
+- Tag `contracts-v0.7.1` sobre el commit de `main` tras fusionar (con squash, el SHA cambia). El front sube a 0.7.1.
+
+## Anterior (Prompt 25)
 
 - Rama `claude/festive-goldberg-2qgxv9` (Prompt 25, compra sin plan). PR ArcaCover/Arca-back#53 a `main`.
 
