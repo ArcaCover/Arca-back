@@ -1,8 +1,30 @@
-# Estado — 2026-12-13
+# Estado — 2026-12-14
 
 Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE.md`, no aquí.
 
 ## Dónde está el trabajo
+
+- Rama `claude/epic-goldberg-0uf6dm` (Prompt 30, rediseño del PDF del Quick Scan), sobre `main`. Sin PR todavía.
+
+## Hecho (Prompt 30)
+
+- `layout.ts` (común a los dos reportes): paleta completa con verde y rojo funcionales, `@page` 13/16 mm, logo oficial
+  incrustado como `<svg>` (sin `<metadata>`), Space Grotesk 500/600/700 y Mulish 400/700 como `@font-face` en data URL,
+  leídas una vez al cargar el módulo. Fuentes: dependencias `@fontsource/space-grotesk` y `@fontsource/mulish` (OFL,
+  subconjunto latino, los mismos archivos que sirve el front, que solo tiene woff de 3 pesos). `renderPdf` sin cambios.
+- `quick-scan.ts`: maquetación del diseño (banda en `thead`, anillo, ledger, reputación aparte, fuentes, pie). Textos de
+  `view`: `category.label`, señales agrupadas por la regla de cada categoría y píldora de fuente como en `/score`, número
+  y puntos redondeados como la pantalla, Reputación filtrada por `scored`. El aviso de evidencia conserva el texto actual.
+  "Sources" lista solo website y Florida Bar (el directorio ya no aparece). El ✓ es SVG (no está en el subconjunto latino).
+- Capa 2 (`assessment.ts`): hereda logo y fuentes; su maquetación no cambió. Revisado en PDF real.
+- Verificado con PDFs reales (`pdffonts`: solo las dos fuentes de marca; cero peticiones). Tests nuevos en
+  `report.test.ts` y `report-fonts.test.ts`. Fallan solo los 33 conocidos de Chromium/`infra/aws`.
+
+## Lo que hace falta de una persona (Prompt 30)
+
+- Nada de tags ni migraciones. Cambio de contrato aparte (nombre "AI & Data Governance" y párrafo de encuadre), pendiente.
+
+## Anterior (Prompt 29)
 
 - Rama `claude/intelligent-knuth-2wps62` (Prompt 29, sin nombrar Avvo en pantalla), sobre `main`. PR ArcaCover/Arca-back#54.
 
