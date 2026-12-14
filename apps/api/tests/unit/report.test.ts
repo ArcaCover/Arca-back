@@ -15,19 +15,23 @@ import { mockSources } from '../../src/pipeline/mock-sources.js';
 import { fixtureResult } from '../../../../packages/contracts/tests/fixture.js';
 
 const secret = 's'.repeat(40);
+// What a reader sees: the page without its stylesheet (the fonts are base64 in it), its drawings and its tags.
+const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<svg[\s\S]*?<\/svg>/g, '')
+  .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const sourceRow = (name: string, state: string) => `<b>${name}</b><span>${state}</span>`;
 
 describe('Quick Scan Report content', () => {
   it('states the score, tier, categories and findings the /score screen shows', () => {
     const html = renderQuickScanHtml(fixtureResult(), 'COMPLETED');
     expect(html).toContain('Smith Law');
     expect(html).toContain('smithlaw.com');
-    expect(html).toMatch(/>82</);
-    expect(html).toContain('FORTRESS');
+    expect(html).toContain('<b>82</b><i>out of 100</i>');
+    expect(html).toContain('<h2>Fortress</h2>');
     for (const label of ['AI Governance &amp; Policy', 'Professional Standing', 'Reputation', 'Firm Maturity']) {
       expect(html).toContain(label);
     }
     expect(html).toContain('AI usage policy published on the website');
-    expect(html).not.toMatch(/provisional|indicative|estimate|not an offer of insurance|\bdemo\b|draft/i);
+    expect(text(html)).not.toMatch(/provisional|indicative|estimate|not an offer of insurance|\bdemo\b|draft/i);
   });
 
   it('names the Florida Bar but never the commercial lawyer directory', () => {
@@ -36,10 +40,11 @@ describe('Quick Scan Report content', () => {
       A6_hasAwards: true, A6_awardsCount: 1, A6_topAward: "Clients' Choice" });
     result.sources.avvo = { ...result.sources.avvo, status: 'partial' };
     const html = renderQuickScanHtml(result, 'PARTIAL');
-    expect(html).toContain('Average peer rating of 9.2 out of 10 <em>Lawyer review directory</em>');
-    expect(html).toContain('Lawyer review directory: partial');
+    expect(html).toContain('Average peer rating of 9.2 out of 10');
     expect(html).toContain('Florida Bar');
-    expect(html).not.toMatch(/avvo/i);
+    expect(text(html)).not.toMatch(/avvo/i);
+    // Sources lists the two that score; the review directory feeds the context block alone.
+    expect(html).not.toContain('Lawyer review directory');
   });
 
   it('says plainly when evidence is partial and no decision can be made', () => {
@@ -58,27 +63,30 @@ describe('Quick Scan Report content', () => {
         .run({ scanId: 'sc_unread', canonicalDomain: domain, email: `owner@${domain}` });
       expect(status).toBe('PARTIAL');
       const html = renderQuickScanHtml(result, 'PARTIAL');
-      expect(html).toContain('<div class="tier">No score from public evidence</div>');
+      expect(html).toContain('<div class="tier"><h2>No score from public evidence</h2></div>');
       expect(html).toContain('We could not read the firm&#39;s website, so there is no public evidence to score. A full assessment ' +
         'gives a score based on the firm&#39;s answers, marked as low confidence.');
-      expect(html.match(/could not read/g)).toHaveLength(1);
+      expect(text(html).match(/could not read/g)).toHaveLength(1);
       expect(html).toContain('Confidence: low');
       // No Layer 1 number and no tier: a 0 and CRITICAL here would read as a verdict on a firm we could not see.
-      expect(html).not.toMatch(/<div class="total">/);
-      expect(html).not.toMatch(/CRITICAL|Very few positive public signals/);
-      expect(html).not.toMatch(/highest-risk|manual review|until the assessment|whatever/i);
+      expect(html).not.toContain('class="dial"');
+      expect(text(html)).not.toMatch(/CRITICAL|Critical|Very few positive public signals/);
+      expect(text(html)).not.toMatch(/highest-risk|manual review|until the assessment|whatever/i);
       // The score block says why; the generic notice about sources is not repeated, and no decision is implied.
       expect(html).not.toMatch(/did not answer in full/i);
       expect(html).toMatch(/not enough public evidence yet for an underwriting decision/i);
       expect(html).not.toMatch(/not an offer of insurance/i);
       // The firm name falls back to the domain, the one thing known about a site that was not read.
+      // Named in the title, the band repeated on every page and the heading, and nowhere else.
       expect(html).toContain(`<h1>${domain}</h1>`);
-      expect(html.match(new RegExp(domain.replaceAll('.', '\\.'), 'g'))).toHaveLength(2);
-      expect(html).toContain('Firm website: unavailable');
-      // The directories were never asked: they were skipped, not unavailable.
-      expect(html).toContain('Florida Bar: not searched; we could not look the firm up there');
-      expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
-      expect(html).not.toMatch(/REFERRAL|referral|declin|premium|\$|approved|eligible|coverage/);
+      expect(html.match(new RegExp(domain.replaceAll('.', '\\.'), 'g'))).toHaveLength(3);
+      expect(html).toContain(sourceRow('Firm website', 'Unavailable'));
+      // The Bar was never asked: it was skipped, not unavailable.
+      expect(html).toContain(sourceRow('Florida Bar', 'Not searched; we could not look the firm up there'));
+      // The categories fed by the website alone say it could not be reached, as /score does.
+      expect(html).toContain('<div class="pill">Site not reachable</div>');
+      // The legal line's "not a coverage, pricing or underwriting decision" is the one mention of coverage.
+      expect(text(html)).not.toMatch(/REFERRAL|referral|declin|premium|\$|approved|eligible|coverage(?!, pricing or underwriting decision)/);
     });
 
   it('never says the firm could not be identified when a directory was skipped for want of a city', () => {
@@ -91,9 +99,9 @@ describe('Quick Scan Report content', () => {
         reason: 'A firm-wide search needs a verified city; a nationwide search is not run' } };
     const html = renderQuickScanHtml(result, 'PARTIAL');
     expect(html).toContain('<h1>Smith Law</h1>');
-    expect(html).toContain('Florida Bar: complete');
-    expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
-    expect(html).not.toMatch(/could not be identified/i);
+    expect(html).toContain(sourceRow('Florida Bar', 'Complete'));
+    expect(html).toContain(sourceRow('Firm website', 'Partial'));
+    expect(text(html)).not.toMatch(/could not be identified/i);
   });
 
   it('never lets scanned text become markup', () => {
@@ -125,7 +133,8 @@ describe('Quick Scan Report content', () => {
   it('prints the domain under a firm name the scan found', () => {
     const html = renderQuickScanHtml(fixtureResult(), 'COMPLETED');
     expect(html).toContain('<h1>Smith Law</h1>');
-    expect(html).toMatch(/<div class="meta">smithlaw\.com( · [^<]+)?<br>Scanned/);
+    expect(html).toContain('<p class="sub">smithlaw.com &middot; Miami, FL &middot; Immigration</p>');
+    expect(html).toContain('<p class="stamp">Scanned September 11, 2026</p>');
   });
 });
 
@@ -235,21 +244,20 @@ describe('Quick Scan Report with too little evidence to rate', () => {
     expect(html).toContain('Not enough evidence to rate');
     expect(html).toContain('We could evaluate only 1 of 4 areas from public sources, so we are not showing a score. ' +
       'A full assessment fills in what public sources cannot show.');
-    expect(html).not.toMatch(/<small> \/ 100/);
-    expect(html).not.toContain('CRITICAL');
-    expect(html).not.toContain('Very few positive public signals');
+    expect(html).not.toContain('class="dial"');
+    expect(text(html)).not.toMatch(/CRITICAL|Critical/);
     expect(html).not.toMatch(/Confidence: low/);
   });
 
   it('keeps the categories, the findings and the sources, and does not speak of a score it does not show', () => {
     const html = renderQuickScanHtml(thinEvidence(), 'PARTIAL');
     expect(html).toContain('Professional Standing');
-    expect(html).toContain('3 / 30');
-    expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
+    expect(html).toContain('3<span>&thinsp;/&thinsp;30</span>');
+    expect(html).toContain(sourceRow('Firm website', 'Partial'));
     expect(html).toMatch(/not enough public evidence yet for an underwriting decision/i);
-    expect(html).toContain('<li>Some sources did not answer in full.</li>');
+    expect(html).toContain('<p>Some sources did not answer in full.</p>');
     expect(html).not.toMatch(/score rests on partial evidence/);
-    expect(html).not.toMatch(/[A-Z]{2,}_[A-Z]/);
+    expect(text(html)).not.toMatch(/[A-Z]{2,}_[A-Z]/);
   });
 
   it('says no area could be evaluated when none was', () => {
@@ -263,8 +271,8 @@ describe('Quick Scan Report with too little evidence to rate', () => {
     const result = thinEvidence();
     result.preScore.categories.reputation = { ...result.preScore.categories.reputation, score: 10, status: 'KNOWN' };
     const html = renderQuickScanHtml(result, 'PARTIAL');
-    expect(html).toMatch(/>3<small> \/ 100/);
-    expect(html).toContain('CRITICAL');
+    expect(html).toContain('<b>3</b><i>out of 100</i>');
+    expect(html).toContain('<h2>Critical</h2>');
     expect(html).not.toContain('Not enough evidence to rate');
   });
 
@@ -274,8 +282,74 @@ describe('Quick Scan Report with too little evidence to rate', () => {
     const html = renderQuickScanHtml(result, 'PARTIAL');
     expect(html).toContain('No score from public evidence');
     expect(html).not.toContain('Not enough evidence to rate');
-    expect(html).not.toContain('CRITICAL');
-    expect(html).not.toMatch(/>3<small> \/ 100/);
+    expect(text(html)).not.toMatch(/CRITICAL|Critical/);
+    expect(html).not.toContain('class="dial"');
+  });
+});
+
+describe('Quick Scan Report layout', () => {
+  // Bank 4.0: Reputation is reported with scored: false and adds nothing.
+  function contextReputation() {
+    const result = fixtureResult();
+    result.preScore.categories.reputation = { ...result.preScore.categories.reputation, scored: false };
+    Object.assign(result.signals.avvo, { A1_avgRating: 9.2, A3_avgReviewRating: 4.8, A3_totalReviews: 31 });
+    return result;
+  }
+
+  it('prints Reputation apart as context, picked by scored and not by name: no bar, no points, no source', () => {
+    const html = renderQuickScanHtml(contextReputation(), 'COMPLETED');
+    const [breakdown, after] = html.split('<h3 class="sec">Reputation');
+    expect(after).toBeDefined();
+    expect(breakdown).not.toContain('<div class="cat-name">Reputation</div>');
+    const block = after!.slice(0, after!.indexOf('<h3 class="sec">Sources'));
+    expect(block).toContain('Context only &mdash; not scored');
+    expect(block).toContain('<li>Average peer rating of 9.2 out of 10</li>');
+    expect(block).not.toMatch(/class="(bar|cat-num|pill|src)"|\/\s*20|directory/i);
+    expect(html.match(/class="cat"/g)).toHaveLength(3);
+    // The flag picks it, not the name: another category marked context only leaves the breakdown the same way.
+    const other = contextReputation();
+    other.preScore.categories.firmMaturity = { ...other.preScore.categories.firmMaturity, scored: false };
+    const html2 = renderQuickScanHtml(other, 'COMPLETED');
+    expect(html2.match(/class="cat"/g)).toHaveLength(2);
+    expect(html2).toContain('<h3 class="sec">Firm Maturity <span>Context only');
+  });
+
+  it('groups each finding under the category whose rule it comes from, with one source pill per category', () => {
+    const html = renderQuickScanHtml(contextReputation(), 'COMPLETED');
+    const row = (label: string) => html.slice(html.indexOf(`<div class="cat-name">${label}</div>`)).split('<div class="cat">')[0]!;
+    expect(row('AI Governance &amp; Policy')).toContain('<div class="pill">Firm website</div>');
+    expect(row('AI Governance &amp; Policy')).toContain('AI usage policy published on the website');
+    expect(row('Professional Standing')).toContain('<div class="pill">Florida Bar</div>');
+    expect(row('Professional Standing')).not.toContain('AI usage policy');
+  });
+
+  it('rounds the score and the category points as /score does', () => {
+    const result = contextReputation();
+    result.preScore.total = 13.5;
+    result.preScore.categories.professionalStanding = { ...result.preScore.categories.professionalStanding, score: 3.5 };
+    const html = renderQuickScanHtml(result, 'COMPLETED');
+    expect(html).toContain('<b>14</b><i>out of 100</i>');
+    expect(html).toContain('4<span>&thinsp;/&thinsp;30</span>');
+    expect(html).not.toContain('13.5');
+    expect(html).not.toContain('3.5<');
+  });
+
+  it('uses the contract\'s category labels and the score block\'s evidence notice', () => {
+    const html = renderQuickScanHtml(fixtureResult(), 'PARTIAL');
+    expect(html).toContain('<div class="cat-name">AI Governance &amp; Policy</div>');
+    expect(html).toContain('<div class="frame"><p>Some sources did not answer in full, so this score rests on partial evidence.</p></div>');
+  });
+
+  it('carries its fonts and logo inside the page, and asks the network for nothing', () => {
+    const html = renderQuickScanHtml(fixtureResult(), 'COMPLETED');
+    for (const family of ['Space Grotesk', 'Mulish']) {
+      expect(html).toMatch(new RegExp(`@font-face\\{font-family:'${family}';[^}]*src:url\\(data:font/woff2;base64,[A-Za-z0-9+/=]{1000,}\\)`));
+    }
+    expect(html).toContain('<svg class="logo"');
+    expect(html).not.toMatch(/<metadata|c2pa/);
+    expect(html).not.toMatch(/<link|<img|<script|@import|url\((?!data:)|https?:\/\/(?!www\.w3\.org\/2000\/svg)/i);
+    // The band is in the table head, which Chromium repeats on every page.
+    expect(html).toMatch(/<thead><tr><td>\s*<div class="band"><svg class="logo"/);
   });
 });
 
