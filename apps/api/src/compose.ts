@@ -23,12 +23,14 @@ import { MockAppAuth, SupabaseJwtAuth, mockUserIdFor } from './webapp/auth.js';
 import { InMemoryAuthAdmin } from './webapp/auth-admin.js';
 import { MockBillingProvider, type BillingProvider } from './webapp/billing.js';
 import { InMemoryWebappRepository } from './webapp/in-memory.js';
-import { MailingWebappService } from './webapp/invitation-email.js';
+import { MailInvitationNotifier } from './webapp/invitation-email.js';
 import { MemoryMailer, ResendMailer, SesMailer } from './webapp/mailer.js';
 import { DEFAULT_PLANS, catalogIdsOf, priceColumnOf } from './webapp/plans.js';
+import { composeWebapp } from './webapp/services.js';
 import { REAL_WEBAPP_ADAPTERS, type RealWebappAdapters, type StorageClient } from './webapp/real-adapters.js';
 import type { ReconcileReport } from './webapp/billing-events.js';
 import type { WebappRepository } from './webapp/types.js';
+import { SpendWatch } from './pipeline/spend-alert.js';
 
 /**
  * The webapp of the debug modes: accounts, organizations and billing in memory, behind the simulated login and payment. Its
@@ -42,11 +44,12 @@ function simulatedWebapp(env: ReturnType<typeof loadEnv>, scans: RoutingScanRepo
   const mailer = new MemoryMailer();
   // Enrolling and closing accounts act on a simulated Auth whose users have the simulated login's ids (DN-13 T7, T11).
   const authAdmin = new InMemoryAuthAdmin(mockUserIdFor);
-  const service = new MailingWebappService({ repository, scans, assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET,
-    appBaseUrl: env.APP_BASE_URL, authAdmin,
+  // One set of services per webapp: the routes, the debug tools and the reconciliation share its queues and limits.
+  const services = composeWebapp({ repository, scans, assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET,
+    appBaseUrl: env.APP_BASE_URL, bindingEnabled: env.bindingEnabled, authAdmin, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }),
     // A scan with an injected fault lives in memory only, so it can never belong to an organization.
-    isDurableScan: scanId => !scans.isIsolated(scanId) }, { mailer, from: env.emailFrom });
-  return { repository, billing, service, mailer, authAdmin, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
+    isDurableScan: scanId => !scans.isIsolated(scanId) });
+  return { repository, billing, services, mailer, authAdmin, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
 }
 
 /**
@@ -74,10 +77,10 @@ async function realWebapp(env: ReturnType<typeof loadEnv>, adapters: RealWebappA
   const client = deps.client();
   const repository = adapters.repository!(client);
   await requireCatalogPrices(env, repository, billing);
-  const service = new MailingWebappService({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
+  const services = composeWebapp({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
     assessments: deps.assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET, appBaseUrl: env.APP_BASE_URL,
-    isDurableScan: deps.isDurableScan }, { mailer, from: env.emailFrom });
-  return { service, auth };
+    isDurableScan: deps.isDurableScan, bindingEnabled: env.bindingEnabled, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }) });
+  return { services, auth };
 }
 
 /**
@@ -148,7 +151,10 @@ export async function compose(env: ReturnType<typeof loadEnv>,
     ?? (storageClient ? new SupabaseAssessmentRepository(storageClient) : new InMemoryAssessmentRepository());
   // createApp and the debug tools must share these very instances: the tools isolate a scan in the router the app writes through.
   const scans = mode === 'production' ? null : new RoutingScanRepository(durable, new InMemoryRepository());
-  const assessments = scans && new RoutingAssessmentRepository(durableAssessments, new InMemoryAssessmentRepository(), scans);
+  // In mock both stores live in memory: the overlay numbers policies from the durable store's sequence, so an isolated scan's
+  // policy never repeats another's number.
+  const overlayAssessments = new InMemoryAssessmentRepository(durableAssessments instanceof InMemoryAssessmentRepository ? durableAssessments.sequence : undefined);
+  const assessments = scans && new RoutingAssessmentRepository(durableAssessments, overlayAssessments, scans);
   const repository = scans ?? durable;
   const assessmentRepository = assessments ?? durableAssessments;
   // The private webapp (DN-10, DN-13 §3.2). Production builds none unless WEBAPP_ENABLED=true, and then the real one: by default
@@ -177,6 +183,10 @@ export async function compose(env: ReturnType<typeof loadEnv>,
     // Null in production unless its environment sets one: spend is recorded there, not capped (DN-12 §5).
     spendCeilingUsd: env.apifySpendCeilingUsd,
   }) : null;
+  // Tells the admins (a CloudWatch alarm on its log line) when a day of scans spends past a threshold. Never a limit.
+  const spendWatch = env.sourceMode === 'live' && (env.SPEND_ALERT_APIFY_USD_PER_DAY || env.SPEND_ALERT_OPENAI_TOKENS_PER_DAY)
+    ? new SpendWatch({ apifyUsd: env.SPEND_ALERT_APIFY_USD_PER_DAY ?? null, openAiTokens: env.SPEND_ALERT_OPENAI_TOKENS_PER_DAY ?? null,
+      recentApifyRuns: (since, limit) => repository.recentApifyRuns(since, limit) }) : undefined;
   const sources = env.sourceMode === 'mock' ? mockSources() : {
     website: new WebsiteExtractionSource(repository, websiteEvidenceProvider!, undefined,
       { reuseMaxAgeMs: env.WEBSITE_SIGNAL_REUSE_MAX_AGE_MS }),
@@ -209,10 +219,11 @@ export async function compose(env: ReturnType<typeof loadEnv>,
       ? () => { durable.clear(); durableAssessments.clear(); } : undefined }) : undefined;
   const clientIps = new WeakMap<Request, string>();
   const { app, drain, recoverAssessments } = createApp({ repository, assessmentRepository, domainResolver, debug, assessmentAgent,
-    webapp: webapp && { service: webapp.service, auth: webapp.auth },
-    pipeline: new InProcessPipeline({ ...sources, repository, timeoutMs: env.PIPELINE_TIMEOUT_MS }),
+    webapp: webapp && { services: webapp.services, auth: webapp.auth },
+    pipeline: new InProcessPipeline({ ...sources, repository, timeoutMs: env.PIPELINE_TIMEOUT_MS, spendWatch }),
     sessionSecret: env.SESSION_TOKEN_SECRET, corsOrigins: env.corsOrigins,
-    renderReport: renderPdf, assessmentEngine: env.ASSESSMENT_ENGINE, underwritingBookingUrl: env.UNDERWRITING_BOOKING_URL,
+    pilotAccessToken: env.ARCA_DEPLOYMENT === 'aws-pilot' ? env.PILOT_ACCESS_TOKEN?.trim() : undefined,
+    renderReport: renderPdf, assessmentEngine: env.ASSESSMENT_ENGINE, underwritingBookingUrl: env.UNDERWRITING_BOOKING_URL, bindingEnabled: env.bindingEnabled,
     scanCacheTtlMs: env.SCAN_CACHE_TTL_MS, partialRepairCooldownMs: env.SCAN_PARTIAL_REPAIR_COOLDOWN_MS,
     clientIp: request => clientIps.get(request) ?? 'unknown' });
   // `overridden` also lists defaults mock replaced, so it says what changed, not what was set.
@@ -226,6 +237,6 @@ export async function compose(env: ReturnType<typeof loadEnv>,
     + (mode === 'production' ? '' : ` (debug routes on ${listenHostname(mode)} only)`)
     + (guards.length ? ` spend guards: ${guards.join(', ')}` : '')
     + (env.overridden.length ? ` overrides: ${env.overridden.join(', ')}` : '');
-  const reconcileBilling = env.webapp === 'real' && webapp ? () => webapp.service.reconcileBilling() : null;
+  const reconcileBilling = env.webapp === 'real' && webapp ? () => webapp.services.billing.reconcile() : null;
   return { app, drain, recoverAssessments, repository, apify, banner, clientIps, reconcileBilling };
 }

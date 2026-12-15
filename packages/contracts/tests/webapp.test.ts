@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ACTION_STATUSES, ATTORNEY_RANGES, AUDIT_ACTOR_KINDS, ActionItemView, CheckoutSessionRequest, CreateOrgWithProfileRequest,
+  ACTION_STATUSES, ATTORNEY_COUNT_MAX, ATTORNEY_COUNT_MIN, ATTORNEY_RANGES, attorneyRangeOf, AUDIT_ACTOR_KINDS, ActionItemView, CheckoutSessionRequest, CreateOrgWithProfileRequest,
   EmbeddedCheckoutResponse, ORG_CONTACT_ROLES, OrgProfileInput, US_STATES, ActionPlanResponse, ActivityActor, ActivityEventView, ActivityPage,
   AdminAuditEventView, AdminAuditPage, AdminMetricsView, AdminOrgDetailView, AdminOrgView, AnalysisView, AttachAnalysisRequest, BILLING_STATUSES,
   BillingSyncRequest, BillingView,
   CheckoutRequest, ClaimResponse, CreateActionRequest, CreateClaimRequest, CreateOrgRequest, DeletionRequestBody, DeletionRequestView,
-  InvitationView, InviteRequest, MeResponse, MemberView, OrgView, PERMISSIONS, PlanView, ROLES, ROLE_PERMISSIONS, ReviewRequest,
+  InvitationView, InviteRequest, MeResponse, MemberView, OrgView, PERMISSIONS, PlanView, Policy, PolicyView, ROLES, ROLE_PERMISSIONS, ReviewRequest,
   SetRoleRequest, UpdateActionRequest, UpdateOrgRequest, UpdatePlanRequest, UrlResponse,
   can, canManageMember, hasPaidAccess,
   type BillingStatus, type Permission, type Role,
@@ -152,6 +152,21 @@ describe('schemas', () => {
     expect(InvitationView.safeParse({ ...invitation, role: 'owner' }).success).toBe(false);
   });
 
+  it('PolicyView is the assessment\'s Policy plus the insured firm, and nothing else', () => {
+    const policy = { policyId: '6f1c2b1e-2d3a-4b5c-8d9e-0a1b2c3d4e5f', policyNumber: 'ARCA-FL-2026-000001', assessmentId: 'as_1',
+      limitAmount: 1_000_000, annualPremium: 4_800, paymentOption: 'monthly', totalAmount: 5_040, installmentCount: 12,
+      installmentAmount: 420, firstInstallmentAmount: 420, effectiveFrom: '2026-12-03', effectiveTo: '2027-12-03', status: 'issued',
+      issuedAt: '2026-12-03T15:00:00.000Z' };
+    expect(Policy.safeParse(policy).success).toBe(true);
+    const view = { ...policy, insured: { name: 'Smith Law', domain: 'smithlaw.com' } };
+    expect(PolicyView.safeParse(view).success).toBe(true);
+    expect(PolicyView.safeParse({ ...view, insured: { name: 'Smith Law', domain: null } }).success).toBe(true);
+    expect(PolicyView.safeParse(policy).success).toBe(false);
+    expect(PolicyView.safeParse({ ...view, extra: true }).success).toBe(false);
+    expect(PolicyView.safeParse({ ...view, insured: { name: '', domain: 'smithlaw.com' } }).success).toBe(false);
+    // Every field of a Policy is a field of a PolicyView: one definition, extended, never copied.
+    expect(Object.keys(PolicyView.shape).filter(key => key !== 'insured')).toEqual(Object.keys(Policy.shape));
+  });
   it('AnalysisView wraps a layer 1 result and an optional assessment', () => {
     const analysis = {
       scanId: 'sc_fixture', domain: 'smithlaw.com', scanStatus: 'COMPLETED', claimedAt: '2026-10-25T10:00:00.000Z',
@@ -168,7 +183,15 @@ describe('schemas', () => {
   });
 
   it('ClaimResponse, UrlResponse, DeletionRequestView and AdminOrgView parse', () => {
+    const prefill = { firmName: null, addressStreet: null, city: null, state: null, phone: null, attorneyCount: null, attorneyCountSource: null };
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill }).success).toBe(true);
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill: { ...prefill,
+      firmName: 'Smith Law', state: 'FL', attorneyCount: 5, attorneyCountSource: 'assessment' } }).success).toBe(true);
+    // Optional, so a front on 0.7.0 still reads a back that sends none; when it travels, every field is present (null when unknown).
     expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z' }).success).toBe(true);
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill: { firmName: null } }).success).toBe(false);
+    expect(ClaimResponse.safeParse({ claimId: 'c1', email: 'a@b.co', expiresAt: '2026-10-25T10:30:00.000Z', prefill: { ...prefill,
+      attorneyCount: 501 } }).success).toBe(false);
     expect(UrlResponse.safeParse({ url: 'http://localhost:3000/app/billing/mock-success' }).success).toBe(true);
     const deletion = {
       id: 'd1', orgId: 'org-1', reason: 'We closed the firm', status: 'pending', requestedAt: '2026-10-25T10:00:00.000Z',
@@ -634,6 +657,16 @@ describe('the pre-checkout: the firm profile and the embedded Checkout (DN-13 §
       ['a field it does not know', { ...profile, website: 'smith.law' }],
     ];
     for (const [why, value] of refused) expect(OrgProfileInput.safeParse(value).success, why).toBe(false);
+  });
+
+  it('OrgProfileInput takes the exact attorney count (0.6.2), still accepts the band a form of 0.6.1 sends, and needs one of them', () => {
+    const { attorneyRange: _band, ...withoutBand } = profile;
+    expect(OrgProfileInput.parse({ ...withoutBand, attorneyCount: 12 })).toEqual({ ...withoutBand, attorneyCount: 12 });
+    expect(OrgProfileInput.safeParse(profile).success).toBe(true);
+    expect(OrgProfileInput.safeParse(withoutBand).success).toBe(false);
+    for (const count of [0, 501, 2.5, '12']) expect(OrgProfileInput.safeParse({ ...withoutBand, attorneyCount: count }).success, String(count)).toBe(false);
+    expect([1, 2, 5, 6, 20, 21, 50, 51, 500].map(attorneyRangeOf)).toEqual(['1', '2-5', '2-5', '6-20', '6-20', '21-50', '21-50', '50+', '50+']);
+    expect([ATTORNEY_COUNT_MIN, ATTORNEY_COUNT_MAX]).toEqual([1, 500]);
   });
 
   it('CreateOrgWithProfileRequest is the old request with an optional profile, so callers without one keep working', () => {

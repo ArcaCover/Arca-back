@@ -15,9 +15,11 @@ const Option = z.object({
   route_human: z.boolean().optional(), ko_if_also: z.literal('any_C1_claim').optional(),
 }).strict();
 const Question = z.object({
-  category: Category.nullable(), module: z.string(), type: z.enum(['single', 'checklist', 'open']).optional(),
+  category: Category.nullable(), module: z.string(), type: z.enum(['single', 'checklist', 'open', 'number']).optional(),
   when: z.string().optional(), open: z.boolean().optional(), variants: z.array(z.string()).optional(),
   options: z.array(Option),
+  /** A `number` question's bounds (the skill: "Always set min/max"). Added in 1.2.0. */
+  min: z.number().int().optional(), max: z.number().int().optional(),
 }).strict();
 const When = z.enum(['always', 'capa1_no_areas', 'capa1_bar_failed', 'profile_ge_P1', 'profile_ge_P3']);
 const ProfileKey = z.enum(['P0', 'P1', 'P2', 'P3', 'P4']);
@@ -95,6 +97,27 @@ export const UnderwritingConfig = z.object({
   route_human_effect: z.record(z.string(), z.enum(['schedule', 'summary'])),
   conditions: z.object({ max: z.number().int().positive(), due_days: z.number().int().positive() }).strict(),
   decline_reassess_days: z.number().int().positive(),
+
+  // --- Added in 1.3.0: how a quote is paid and what policy it issues. Optional, so 1.1.0 and 1.2.0 (and every assessment
+  // frozen with them) still parse; a config without them offers no payment options and issues no policy. ---
+  /** Business terms, the same in every environment. Pending the Insurance Advisor's validation, like the score weights. */
+  payment: z.object({
+    /** Discount for paying the year in full: the annual plan costs annualPremium × (1 − this). */
+    annual_discount_pct: z.number().min(0).max(0.5),
+    /** Instalments of the monthly plan. */
+    installment_count: z.number().int().min(1),
+    /** Surcharge for paying in instalments: the monthly plan costs annualPremium × (1 + this) in total. */
+    installment_surcharge_pct: z.number().min(0),
+    /** A policy runs from its effective date for this many days. */
+    policy_term_days: z.number().int().positive(),
+  }).strict().optional(),
+  policy: z.object({
+    /**
+     * The state segment of the policy number, ARCA-{state}-{YYYY}-{NNNNNN}. A constant while Arca writes Florida only; once it
+     * writes in more states, the segment comes from the policy's own jurisdiction instead, never from Layer 1 (which can be null).
+     */
+    number_state: z.string().regex(/^[A-Z]{2}$/),
+  }).strict().optional(),
 }).strict().superRefine((config, ctx) => {
   // The structural half of the founder's validator: what a TypeScript type cannot say. The full report, with the budget per
   // profile, the ceiling and the floor, is validateConfig() in validate.ts.
@@ -102,6 +125,9 @@ export const UnderwritingConfig = z.object({
   for (const [id, q] of Object.entries(config.questions)) {
     if (new Set(q.options.map(o => o.id)).size !== q.options.length) issue(`Duplicate option in ${id}`);
     if (q.category !== null && q.options.some(o => typeof o.points !== 'number')) issue(`Scored question without points: ${id}`);
+    if (q.type === 'number' && (q.category !== null || q.options.length || q.min === undefined || q.max === undefined || q.min > q.max)) {
+      issue(`A number question is unscored, has no options and has min <= max: ${id}`);
+    }
   }
   for (const id of Object.keys(config.route_human_effect)) {
     if (!Object.values(config.questions).some(q => q.options.some(o => o.id === id && o.route_human))) issue(`route_human_effect names ${id}, which does not route`);
@@ -112,6 +138,7 @@ export const UnderwritingConfig = z.object({
   }
   for (const key of new Set(Object.values(config.area_keys))) if (!(key in config.pricing.area_factors)) issue(`area_keys maps to an unpriced area: ${key}`);
   if (!(String(config.pricing.default_limit) in config.pricing.limit_factors)) issue('default_limit has no limit factor');
+  if ((config.payment === undefined) !== (config.policy === undefined)) issue('payment and policy come together: a config that prices payment plans must also number the policies it issues');
 });
 export type UnderwritingConfig = z.infer<typeof UnderwritingConfig>;
 
@@ -279,4 +306,33 @@ export const UNDERWRITING_CONFIG_1_1_0 = UnderwritingConfig.parse({
   decline_reassess_days: 90,
 });
 
-export const UNDERWRITING_CONFIG = UNDERWRITING_CONFIG_1_1_0;
+/**
+ * Config 1.2.0 (2026-12-02): the attorney count is asked, exact. The premium is priced per attorney, and until now the count
+ * came from the website or was assumed as a share of F1's range ("6 to 15" priced as 11 people). B1 is the skill's own
+ * question (arca-capa2-underwriting-agent, module B): a number from 1 to 500, never scored, always asked right after F1, with
+ * the count the website showed as its suggestion. B1 scores nothing, so the cap rises from 10 to 11 for it: every profile is
+ * asked exactly the scored questions of 1.1.0, with the same budget, ceiling and floor, and no knockout question is dropped
+ * (at 10, P4 lost DG-1 and every P4 firm would have been referred). Every other number of 1.1.0 is unchanged.
+ */
+export const UNDERWRITING_CONFIG_1_2_0 = UnderwritingConfig.parse({
+  ...UNDERWRITING_CONFIG_1_1_0,
+  _comment: 'Arca Capa 2 underwriting configuration. 1.2.0 = 1.1.0 plus B1, the exact attorney count the premium is priced on.',
+  config_version: '1.2.0',
+  question_cap: 11,
+  selection_priority: UNDERWRITING_CONFIG_1_1_0.selection_priority.map(entry => entry.ids.includes('F1') ? { ...entry, ids: ['F1', 'B1'] } : entry),
+  questions: { ...UNDERWRITING_CONFIG_1_1_0.questions, B1: { category: null, module: 'exposure', type: 'number', min: 1, max: 500, options: [] } },
+});
+
+/**
+ * Config 1.3.0: 1.2.0 plus the payment plans and the policy number. Nothing of 1.2.0 changes. The payment terms are pending
+ * the Insurance Advisor's validation: changing them is a new config version, never an edit of this one.
+ */
+export const UNDERWRITING_CONFIG_1_3_0 = UnderwritingConfig.parse({
+  ...structuredClone(UNDERWRITING_CONFIG_1_2_0),
+  _comment: 'Arca Capa 2 underwriting configuration. 1.3.0 = 1.2.0 plus the payment plans of a quote and the policy number.',
+  config_version: '1.3.0',
+  payment: { annual_discount_pct: 0.10, installment_count: 12, installment_surcharge_pct: 0, policy_term_days: 365 },
+  policy: { number_state: 'FL' },
+});
+
+export const UNDERWRITING_CONFIG = UNDERWRITING_CONFIG_1_3_0;

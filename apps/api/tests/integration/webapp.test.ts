@@ -24,7 +24,7 @@ import { MockBillingProvider } from '../../src/webapp/billing.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 import { webappRoutes } from '../../src/webapp/routes.js';
-import { WebappService } from '../../src/webapp/service.js';
+import { composeWebapp } from '../../src/webapp/services.js';
 
 const secret = 's'.repeat(40);
 const origin = 'http://localhost:3000';
@@ -179,6 +179,7 @@ const orgRoutes = ({ orgId, memberId, invitationId, actionKey }: OrgIds): Array<
   ['GET', `/orgs/${orgId}/analyses`],
   ['POST', `/orgs/${orgId}/analyses`, { claimId: 'not-a-real-claim' }],
   ['GET', `/orgs/${orgId}/members`],
+  ['GET', `/orgs/${orgId}/policies`],
   ['POST', `/orgs/${orgId}/invitations`, { email: 'newcomer@elsewhere.example', role: 'viewer' }],
   ['DELETE', `/orgs/${orgId}/invitations/${invitationId}`],
   ['PATCH', `/orgs/${orgId}/members/${memberId}`, { role: 'viewer' }],
@@ -375,12 +376,14 @@ describe('the webapp API in mock', () => {
     const s = await mockApp();
     const { owner, org } = await s.ownedOrg(OWNER, { paid: false });
     // Paying is how an organization gets in, and asking for its deletion needs no payment either (DN-10 §4.4). Renaming it and
-    // reading its activity need none (DN-11 D5, D6): the owner keeps their trail unpaid.
+    // reading its activity need none (DN-11 D5, D6): the owner keeps their trail unpaid. Nor does reading its policies: an expired
+    // policy is still the firm's document.
     const exempt = new Set([`GET /orgs/${org.id}`, `PATCH /orgs/${org.id}`, `GET /orgs/${org.id}/billing`, `POST /orgs/${org.id}/billing/checkout`,
       `POST /orgs/${org.id}/billing/portal`, `POST /orgs/${org.id}/billing/sync`, `POST /orgs/${org.id}/deletion-request`,
-      `GET /orgs/${org.id}/activity`]);
+      `GET /orgs/${org.id}/activity`, `GET /orgs/${org.id}/policies`, `POST /orgs/${org.id}/analyses`]);
     // The return from a checkout reaches the session lookup: one that is not this organization's is not found, never a 402.
-    const answers: Record<string, number> = { [`POST /orgs/${org.id}/billing/sync`]: 404 };
+    // Attaching an analysis reads the claim first, because an unpaid organization may attach the quote it buys: an unknown claim is 410.
+    const answers: Record<string, number> = { [`POST /orgs/${org.id}/billing/sync`]: 404, [`POST /orgs/${org.id}/analyses`]: 410 };
     const routes = orgRoutes({ orgId: org.id, memberId: owner.user.userId, invitationId: crypto.randomUUID(),
       actionKey: `c.${crypto.randomUUID()}` });
     expect(routes.filter(([method, path]) => exempt.has(`${method} ${path}`))).toHaveLength(exempt.size);
@@ -454,6 +457,7 @@ describe('the webapp API in mock', () => {
       // A member saves no analysis (DN-11 D2); the others get as far as the made-up claim.
       { name: 'add an analysis', method: 'POST', path: orgPath('/analyses'), body: { claimId: 'not-a-real-claim' }, expected: only(managers, 410) },
       { name: 'read the members', method: 'GET', path: orgPath('/members'), expected: everyone(200) },
+      { name: 'read the policies', method: 'GET', path: orgPath('/policies'), expected: everyone(200) },
       { name: 'invite', method: 'POST', path: orgPath('/invitations'), body: { email: 'newcomer@elsewhere.example', role: 'viewer' },
         expected: only(managers, 201) },
       { name: 'revoke an unknown invitation', method: 'DELETE', path: t => `/orgs/${t.orgId}/invitations/${crypto.randomUUID()}`,
@@ -498,7 +502,7 @@ describe('the webapp API in mock', () => {
 
     it('walks every webapp route', () => {
       // The routes the router really registers under /orgs/:id and /admin/, so a route added later without a row fails here.
-      const router = webappRoutes({ auth: new MockAppAuth(secret), service: new WebappService({ repository: new InMemoryWebappRepository(DEFAULT_PLANS),
+      const router = webappRoutes({ auth: new MockAppAuth(secret), services: composeWebapp({ repository: new InMemoryWebappRepository(DEFAULT_PLANS),
         scans: new InMemoryRepository(), assessments: new InMemoryAssessmentRepository(), billing: new MockBillingProvider(origin),
         sessionSecret: secret, appBaseUrl: origin }) });
       const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -721,6 +725,17 @@ describe('the webapp API in mock', () => {
     expect((await s.actionPlan(owner.token, org.id)).items).toEqual([expect.objectContaining({ key: own.key, status: 'done' })]);
   });
 
+  it('answers 429 after 30 invitations in a day, and an outsider cannot spend the organization\'s quota', async () => {
+    const s = await mockApp();
+    const { owner, org } = await s.ownedOrg();
+    const outsider = await s.ownedOrg('outsider@other.arca.example');
+    const invite = (token: string, index: number) =>
+      s.call('POST', `/orgs/${org.id}/invitations`, { token, body: { email: `person${index}@elsewhere.example`, role: 'viewer' } });
+    for (let index = 0; index < 5; index++) expect((await invite(outsider.owner.token, index)).status).toBe(404);
+    for (let index = 0; index < 30; index++) expect((await invite(owner.token, index)).status).toBe(201);
+    expect(await invite(owner.token, 30)).toEqual(failure(429, 'rate_limited'));
+  });
+
   it('owners and admins read the activity, paged, and never the email of ARCA staff', async () => {
     const s = await mockApp();
     const { owner, org } = await s.ownedOrg();
@@ -862,14 +877,14 @@ describe('the demo seed', () => {
     const repository = new InMemoryWebappRepository(DEFAULT_PLANS);
     const billing = new MockBillingProvider(origin);
     const auth = new MockAppAuth(secret);
-    const service = new WebappService({ repository, scans, assessments, billing, sessionSecret: secret, appBaseUrl: origin });
+    const service = composeWebapp({ repository, scans, assessments, billing, sessionSecret: secret, appBaseUrl: origin });
     const real = new InProcessPipeline({ ...mockSources(), repository: scans, timeoutMs: 600_000 });
     const run = vi.fn(async (input: Parameters<InProcessPipeline['run']>[0]) => { await options.hold; return real.run(input); });
     const debug = createDebugTools({ mode: 'mock', sources: mockSources(), scans, assessments, pipelineTimeoutMs: 600_000,
       describe: { mode: 'mock', sourceMode: 'mock', storageBackend: 'memory', websiteEvidenceProvider: 'mock', assessmentPlanner: 'rules',
         signalLlmModel: null, inUse: { openai: false, apify: false, supabase: false }, webapp: 'simulated', billing: 'simulated' },
-      webapp: { auth, billing, service, repository }, seedTimeoutMs: options.seedTimeoutMs });
-    const { app } = createApp({ repository: scans, assessmentRepository: assessments, debug, webapp: { service, auth }, pipeline: { run },
+      webapp: { auth, billing, services: service, repository }, seedTimeoutMs: options.seedTimeoutMs });
+    const { app } = createApp({ repository: scans, assessmentRepository: assessments, debug, webapp: { services: service, auth }, pipeline: { run },
       domainResolver: new PublicDomainResolver(async () => {}), sessionSecret: secret, corsOrigins: [origin], clientIp: () => '127.0.0.1' });
     const seed = () => app.request('/__debug/seed', { method: 'POST', headers: { [DEBUG_REQUEST_HEADER]: '1' } });
     return { app, debug, repository, run, seed };
@@ -1112,7 +1127,7 @@ describe('live-debug: real scans, a simulated webapp held in memory', () => {
 
     // The claim, the organization, the payment and the plan wrote nothing where the scans live.
     expect([...new Set(s.scans.calls)]).toEqual(['get']);
-    expect([...new Set(s.assessments.calls)]).toEqual(['getByScan']);
+    expect([...new Set(s.assessments.calls)]).toEqual(['getByScan', 'policyInForce']);
     // A scan is claimed once, and that rule lives in the webapp's memory too.
     expect(await s.call('POST', '/claims', { body: { scanToken: started.sessionToken } })).toEqual(failure(409, 'conflict'));
     expect(s.network).not.toHaveBeenCalled();
@@ -1197,10 +1212,10 @@ describe('live-debug: real scans, a simulated webapp held in memory', () => {
     const repository = new InMemoryWebappRepository(DEFAULT_PLANS);
     const billing = new MockBillingProvider(origin);
     const auth = new MockAppAuth(secret);
-    const service = new WebappService({ repository, scans, assessments, billing, sessionSecret: secret, appBaseUrl: origin });
+    const service = composeWebapp({ repository, scans, assessments, billing, sessionSecret: secret, appBaseUrl: origin });
     const debug = createDebugTools({ mode: 'live-debug', describe: description, sources: mockSources(), scans, assessments,
-      pipelineTimeoutMs: 600_000, webapp: { auth, billing, service, repository } });
-    const build = () => createApp({ repository: scans, assessmentRepository: assessments, debug, webapp: { service, auth },
+      pipelineTimeoutMs: 600_000, webapp: { auth, billing, services: service, repository } });
+    const build = () => createApp({ repository: scans, assessmentRepository: assessments, debug, webapp: { services: service, auth },
       pipeline: new InProcessPipeline({ ...mockSources(), repository: scans, timeoutMs: 600_000 }),
       domainResolver: new PublicDomainResolver(async () => {}), sessionSecret: secret, corsOrigins: [origin], clientIp: () => '127.0.0.1' });
     return { assessments, debug, build };

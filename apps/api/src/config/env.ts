@@ -13,6 +13,8 @@ const EnvSchema = z.object({
   ARCA_MODE: z.enum(ARCA_MODES).default('production'),
   // Set by deploy/production.env, which ships inside the image. Any value refuses the debug modes.
   ARCA_DEPLOYMENT: z.string().optional(),
+  // Pilot only (ARCA_DEPLOYMENT=aws-pilot): every request but /health must carry it in X-Arca-Pilot-Token.
+  PILOT_ACCESS_TOKEN: z.string().optional(),
   SOURCE_MODE: z.enum(['mock', 'live']).optional(),
   STORAGE_BACKEND: z.enum(['memory', 'supabase']).optional(),
   // Layer 2 is rules-only by default; mock mode also disables the optional agent.
@@ -50,6 +52,9 @@ const EnvSchema = z.object({
   STRIPE_WEBHOOK_SECRET: z.preprocess(blankAsUnset, z.string().trim().optional()),
   // Lets production run on a test key, for a rehearsal on the host before the launch. It never lets a live key run elsewhere.
   STRIPE_ALLOW_TEST_MODE: z.preprocess(blankAsUnset, z.enum(['true', 'false']).default('false')),
+  // Whether this deployment issues policies (config 1.3.0). An operational switch, like WEBAPP_ENABLED: a policy is a real record
+  // and nothing is charged until a carrier backs it, so the public site keeps it off. Unset means on in mock, off elsewhere.
+  BINDING_ENABLED: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
   // How the back sends its own emails (invitations, DN-13 §4.6). memory keeps them in the process (the debug modes' default);
   // resend sends through Resend's API (production's, F11), ses through Amazon SES (the alternative, and production's default).
   EMAIL_PROVIDER: z.preprocess(blankAsUnset, z.enum(['memory', 'ses', 'resend']).optional()),
@@ -77,6 +82,10 @@ const EnvSchema = z.object({
   // live-debug defaults to 30. The largest recorded extraction (25 attorneys) made 12; it would have made
   // 26 had every one of its phases needed a repair.
   OPENAI_MAX_REQUESTS_PER_SCAN: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).optional()),
+  // Thresholds that tell the admins when a day of scans spends more than expected (pipeline/spend-alert.ts). An alert,
+  // never a limit: no scan is refused. Unset means no alert for that provider.
+  SPEND_ALERT_APIFY_USD_PER_DAY: z.preprocess(blankAsUnset, z.coerce.number().finite().positive().optional()),
+  SPEND_ALERT_OPENAI_TOKENS_PER_DAY: z.preprocess(blankAsUnset, z.coerce.number().int().positive().optional()),
   // Kept in step with SCAN_CACHE_TTL_MS. If this expires first, repairing a partial scan
   // re-pays the directory runs it was meant to reuse.
   APIFY_QUERY_CACHE_TTL_MS: z.coerce.number().int().positive().default(604_800_000),
@@ -104,7 +113,14 @@ const EnvSchema = z.object({
 export function loadEnv(source = process.env) {
   const env = EnvSchema.parse(source);
   const mode = env.ARCA_MODE;
-  if (mode !== 'production' && env.ARCA_DEPLOYMENT !== undefined) {
+  // A deployment runs production, with one exception: the pilot deployment (DN-14 §5), which runs live-debug and only behind
+  // its access token. Any other value with a debug mode refuses to start, so a copied file cannot open a debug mode in AWS.
+  if (env.ARCA_DEPLOYMENT === 'aws-pilot') {
+    if (mode !== 'live-debug') throw new Error(`ARCA_DEPLOYMENT=aws-pilot runs only ARCA_MODE=live-debug, not ${mode}`);
+    if ((env.PILOT_ACCESS_TOKEN?.trim().length ?? 0) < 32) {
+      throw new Error('ARCA_DEPLOYMENT=aws-pilot requires PILOT_ACCESS_TOKEN of at least 32 characters');
+    }
+  } else if (mode !== 'production' && env.ARCA_DEPLOYMENT !== undefined) {
     throw new Error(`ARCA_MODE=${mode} cannot start while ARCA_DEPLOYMENT is set: a deployment only runs production`);
   }
   // What the configuration alone would run with, before a mode touches it.
@@ -158,8 +174,9 @@ export function loadEnv(source = process.env) {
   if (env.APIFY_ACTIVE_RUN_TTL_MS < (env.APIFY_RUN_TIMEOUT_SECS + 60) * 1000) {
     throw new Error('APIFY_ACTIVE_RUN_TTL_MS must exceed the remote run timeout by at least 60 seconds');
   }
+  const bindingEnabled = env.BINDING_ENABLED === undefined ? mode === 'mock' : env.BINDING_ENABLED === 'true';
   return { ...env, ASSESSMENT_PLANNER: assessmentPlanner, mode, overridden, sourceMode, storageBackend, supabaseKey, corsOrigins,
-    apifySpendCeilingUsd, openAiMaxRequestsPerScan, webapp, stripeMode, emailProvider, emailFrom };
+    apifySpendCeilingUsd, openAiMaxRequestsPerScan, webapp, stripeMode, emailProvider, emailFrom, bindingEnabled };
 }
 
 export const DEFAULT_EMAIL_FROM = 'ARCA <no-reply@arcacover.com>';

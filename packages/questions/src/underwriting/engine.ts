@@ -8,7 +8,8 @@ import type { UnderwritingConfig } from './config.js';
  * for a client or a future conversation all feed it the same way, and a stored assessment can be scored again under a
  * later config.
  */
-export const UNDERWRITING_SCORING_VERSION = 'underwriting-4.0-engine-1';
+// engine-2: B1, the exact attorney count, prices the premium (config 1.2.0).
+export const UNDERWRITING_SCORING_VERSION = 'underwriting-4.0-engine-2';
 export type Answers = Record<string, AnswerValue>;
 export type Profile = 'P0' | 'P1' | 'P2' | 'P3' | 'P4';
 type Category = 'aidg' | 'ps' | 'fm';
@@ -83,6 +84,8 @@ function toolOption(name: string, config: UnderwritingConfig): string | null {
 
 const selected = (answer: AnswerValue | undefined): string[] =>
   !answer ? [] : answer.kind === 'option' ? [answer.optionId] : answer.kind === 'options' ? answer.optionIds : [];
+/** The attorney count the firm gave in B1, or null before it answers. */
+export const reportedAttorneys = (answers: Answers): number | null => answers.B1?.kind === 'number' ? answers.B1.value : null;
 
 export type Classification = {
   profile: Profile;
@@ -219,11 +222,17 @@ function bankEntry(id: string, facts: Layer1Facts) {
 export function renderQuestion(config: UnderwritingConfig, facts: Layer1Facts, answers: Answers, id: string): RenderedQuestion {
   const entry = bankEntry(id, facts), question = config.questions[id]!;
   const domain = question.category ? CATEGORY_KEY[question.category] : 'firm_profile';
+  const isNumber = entry.type === 'number';
+  // The count the website showed, offered as the answer when it fits the bounds; the firm confirms or corrects it.
+  const suggested = isNumber && facts.attorneys !== null && facts.attorneys >= question.min! && facts.attorneys <= question.max!
+    ? { kind: 'number' as const, value: facts.attorneys } : null;
   return RenderedQuestion.parse({
     id, domain, domainLabel: DOMAIN_LABELS[domain], type: entry.type, text: questionText(entry, slots(config, facts, answers)),
     help: entry.help, context: null, scored: question.category !== null && !question.open, evidence: [],
-    options: entry.type === 'text' ? null : question.options.map(o => ({ id: o.id, label: entry.options[o.id]!, exclusive: o.exclusive ?? false })),
-    scale: null, number: null, textInput: entry.type === 'text' ? { maxLength: OPEN_ANSWER_MAX_LENGTH } : null, suggestedAnswer: null,
+    options: entry.type === 'text' || isNumber ? null
+      : question.options.map(o => ({ id: o.id, label: entry.options[o.id]!, exclusive: o.exclusive ?? false })),
+    scale: null, number: isNumber ? { min: question.min!, max: question.max!, unit: entry.unit ?? '' } : null,
+    textInput: entry.type === 'text' ? { maxLength: OPEN_ANSWER_MAX_LENGTH } : null, suggestedAnswer: suggested,
   });
 }
 export function validUnderwritingAnswer(config: UnderwritingConfig, id: string, answer: AnswerValue): boolean {
@@ -231,6 +240,9 @@ export function validUnderwritingAnswer(config: UnderwritingConfig, id: string, 
   if (!question || !entry) return false;
   const known = (option: string) => question.options.some(o => o.id === option);
   if (entry.type === 'text') return answer.kind === 'text' && answer.value.length <= OPEN_ANSWER_MAX_LENGTH;
+  if (entry.type === 'number') {
+    return answer.kind === 'number' && Number.isInteger(answer.value) && answer.value >= question.min! && answer.value <= question.max!;
+  }
   if (entry.type === 'single_select') return answer.kind === 'option' && known(answer.optionId);
   if (answer.kind !== 'options' || new Set(answer.optionIds).size !== answer.optionIds.length || !answer.optionIds.every(known)) return false;
   return answer.optionIds.length === 1 || !answer.optionIds.some(option => question.options.find(o => o.id === option)!.exclusive);
@@ -299,14 +311,64 @@ export function premium(config: UnderwritingConfig, input: PremiumInput) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Payment plans (config 1.3.0)
+
+export type PaymentTerms = NonNullable<UnderwritingConfig['payment']>;
+export type PaymentPlan = {
+  id: 'annual' | 'monthly'; totalAmount: number; installmentCount: number;
+  /** The regular instalment. */
+  installmentAmount: number;
+  /** The first instalment: the regular one plus what the rounding left over, so the last one never looks different. */
+  firstInstallmentAmount: number;
+  savingsAmount: number;
+};
+
+/**
+ * Whole dollars, half up. A product such as 1234.5 can come out of floating point as 1234.4999999, and a plain Math.round
+ * would then round it down: fixing six decimals first makes the result depend on the amount, not on its binary form.
+ */
+export function roundDollars(value: number): number {
+  return Math.round(Number(value.toFixed(6)));
+}
+
+/**
+ * Splits a total into `count` whole-dollar instalments that add up to it exactly. The remainder of the division goes on the
+ * first instalment: [first, regular, regular, …]. When the total divides evenly, the first equals the regular one.
+ */
+export function splitInstallments(total: number, count: number): { first: number; regular: number } {
+  if (!Number.isInteger(total) || !Number.isInteger(count) || count < 1) throw new Error(`Cannot split ${total} into ${count} instalments`);
+  const regular = Math.floor(total / count);
+  return { first: regular + (total - regular * count), regular };
+}
+
+/** The two ways to pay one limit's annual premium. Deterministic: the same premium and terms give the same plans. */
+export function paymentPlans(annualPremium: number, terms: PaymentTerms): PaymentPlan[] {
+  const annual = roundDollars(annualPremium * (1 - terms.annual_discount_pct));
+  const monthly = roundDollars(annualPremium * (1 + terms.installment_surcharge_pct));
+  const split = splitInstallments(monthly, terms.installment_count);
+  return [
+    { id: 'annual', totalAmount: annual, installmentCount: 1, installmentAmount: annual, firstInstallmentAmount: annual,
+      savingsAmount: Math.max(0, annualPremium - annual) },
+    { id: 'monthly', totalAmount: monthly, installmentCount: terms.installment_count, installmentAmount: split.regular,
+      firstInstallmentAmount: split.first, savingsAmount: 0 },
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The result (§10–§15)
 
 type AskedQuestion = NonNullable<UnderwritingResult['audit']>['questionsAsked'][number];
 export type ScoreInput = {
   config: UnderwritingConfig; layer1: Layer1Result; answers: Answers; assessmentId: string; completedAt: string;
   bookingUrl: string; completed?: boolean;
+  /**
+   * Whether this deployment can issue policies (BINDING_ENABLED). False leaves `paymentOptions` out of every limit and changes
+   * nothing else of the quote. An operational switch of the server, not of the config: the frozen config never decides it.
+   */
+  binding?: boolean;
 };
-export function scoreUnderwriting({ config, layer1, answers: given, assessmentId, completedAt, bookingUrl, completed = true }: ScoreInput): UnderwritingResult {
+export function scoreUnderwriting({ config, layer1, answers: given, assessmentId, completedAt, bookingUrl, completed = true,
+  binding = true }: ScoreInput): UnderwritingResult {
   const facts = layer1Facts(layer1, config);
   const { selection, answers } = reconcile(config, facts, given);
   const classification = classify(config, facts, answers);
@@ -325,7 +387,9 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
     if (question.category) layer2[question.category] += points;
     const entry = bankEntry(id, facts);
     asked.push({ id, optionIds: selected(answer), questionTextAsAsked: questionText(entry, textSlots),
-      answerText: answer.kind === 'text' ? answer.value : selected(answer).map(o => entry.options[o] ?? o).join('; '),
+      answerText: answer.kind === 'text' ? answer.value : answer.kind === 'number'
+        ? `${answer.value} ${answer.value === 1 ? (entry.unit ?? '').replace(/s$/, '') : entry.unit ?? ''}`.trim()
+        : selected(answer).map(o => entry.options[o] ?? o).join('; '),
       pointsApplied: points, category: question.category ? CATEGORY_KEY[question.category] : null });
   }
   const p0 = config.profiles.P0;
@@ -348,6 +412,10 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
   const contradictions = [...(classification?.contradictions ?? [])];
   const f1 = selected(answers.F1)[0];
   const people = f1 ? config.f1_people[f1] : undefined;
+  const reported = reportedAttorneys(answers);
+  if (reported !== null && facts.attorneys !== null && reported < facts.attorneys) {
+    contradictions.push({ layer1Said: `The website lists ${facts.attorneys} attorneys`, firmSaid: `${reported} actively licensed attorneys` });
+  }
   if (people?.max != null && facts.attorneys !== null && facts.attorneys > people.max) {
     contradictions.push({ layer1Said: `The website lists ${facts.attorneys} attorneys`, firmSaid: `${BANK.F1!.options[f1!]} people work at the firm` });
   }
@@ -359,7 +427,8 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
   if (!people) toLow('f1_unanswered');
 
   // Exposure: size and area set how high the score must be (§13).
-  const totalPeople = Math.max(people?.count ?? (facts.attorneys !== null ? Math.ceil(facts.attorneys / config.pricing.default_attorney_share) : 1), facts.attorneys ?? 0);
+  const knownAttorneys = reported ?? facts.attorneys;
+  const totalPeople = Math.max(people?.count ?? (knownAttorneys !== null ? Math.ceil(knownAttorneys / config.pricing.default_attorney_share) : 1), knownAttorneys ?? 0);
   const sizeBand = config.exposure.size_bands.find(b => b.max_people === null || totalPeople <= b.max_people)!.band;
   const areas = areaKeysFromAnswers(config, facts, answers);
   const primary = primaryArea(config, areas.length ? areas : ['other']);
@@ -403,32 +472,44 @@ export function scoreUnderwriting({ config, layer1, answers: given, assessmentId
     const lost = best.points! - a.pointsApplied;
     if (lost <= 0) return [];
     const entry = bankEntry(a.id, facts);
-    return [{ id: a.id, lost, category: question.category, why: a.questionTextAsAsked, what: entry.options[best.id] ?? best.id }];
+    return [{ id: a.id, lost, category: question.category, why: a.questionTextAsAsked, what: entry.options[best.id] ?? best.id,
+      improvement: entry.improvement ?? null }];
   }).sort((x, y) => y.lost - x.lost || x.id.localeCompare(y.id));
-  const actionPlan = losses.flatMap(loss => {
+  // Only a practice the firm can improve becomes a step of the action plan or a condition of a quote, worded as the
+  // improvement: never the question with its best answer, and never a question about the firm's history, which would read
+  // as an accusation and cannot be fixed within a deadline anyway (bank.ts, `improvement`).
+  const improvable = losses.flatMap(loss => loss.improvement ? [{ ...loss, improvement: loss.improvement }] : []);
+  const actionPlan = improvable.flatMap(loss => {
     const category = categories.find(c => c.key === CATEGORY_KEY[loss.category])!;
     const gain = round2(Math.min(loss.lost, category.max - category.score));
     // Every answer that lost points is a step, even where Layer 1 already fills the category: pointsGain is what the score
     // would gain (0 there), and the practice is still the better one.
-    return [{ id: `improve:${loss.id}`, domain: CATEGORY_KEY[loss.category], title: loss.why, detail: `Next step: ${loss.what}.`, pointsGain: Math.max(0, gain) }];
+    return [{ id: `improve:${loss.id}`, domain: CATEGORY_KEY[loss.category], title: loss.improvement.title, detail: loss.improvement.detail,
+      pointsGain: Math.max(0, gain) }];
   });
 
   let outcome: UnderwritingResult['outcome'];
   if (decision.kind === 'AUTO_BIND' || decision.kind === 'CONDITIONS') {
-    const attorneys = facts.attorneys ?? Math.max(1, Math.round((people!.count) * config.pricing.default_attorney_share));
+    const attorneys = knownAttorneys ?? Math.max(1, Math.round((people!.count) * config.pricing.default_attorney_share));
     const total = Math.max(people!.count, attorneys);
     const priceFor = (limit: number) => premium(config, { attorneys, supportStaff: total - attorneys,
-      attorneyCountAssumed: facts.attorneys === null, peopleCountLowerBound: people!.max === null, areas: areas.length ? areas : ['other'],
+      attorneyCountAssumed: knownAttorneys === null, peopleCountLowerBound: people!.max === null, areas: areas.length ? areas : ['other'],
       primary, score, confidence: level as 'HIGH' | 'MEDIUM', limit, state: facts.state });
     const limits = Object.keys(config.pricing.limit_factors).map(Number).sort((a, b) => a - b);
     outcome = { type: 'quote', quote: { currency: 'USD', indicative: true, defaultLimit: config.pricing.default_limit,
-      limits: limits.map(limit => ({ limit, annualPremium: priceFor(limit).annualPremium })),
+      limits: limits.map(limit => {
+        const annualPremium = priceFor(limit).annualPremium;
+        // Only a config with payment terms offers plans (a 1.1.0 quote keeps the shape it had), and only where binding is on.
+        return config.payment && binding ? { limit, annualPremium, paymentOptions: paymentPlans(annualPremium, config.payment) } : { limit, annualPremium };
+      }),
       buildUp: priceFor(config.pricing.default_limit).buildUp,
-      conditions: decision.kind === 'CONDITIONS' ? losses.slice(0, config.conditions.max).map(loss => ({
-        what: loss.what, why: loss.why, dueDays: config.conditions.due_days, fromQuestion: loss.id })) : [] } };
+      // What keeps this rate: the biggest improvements, the same wording as the action plan.
+      conditions: decision.kind === 'CONDITIONS' ? improvable.slice(0, config.conditions.max).map(loss => ({
+        what: loss.improvement.title, why: loss.improvement.detail, dueDays: config.conditions.due_days, fromQuestion: loss.id })) : [] } };
   } else if (decision.kind === 'DECLINE') {
     outcome = { type: 'declined', declined: { bookingUrl, reassessAfterDays: config.decline_reassess_days,
-      message: `We can’t offer coverage on these answers today. The steps below show what would change that, and you can reassess in ${config.decline_reassess_days} days.` } };
+      // Says nothing of what weighed against the firm: no rule, no answer, no score. The improvements below it are the way forward.
+      message: `We can’t offer coverage based on this assessment. The improvements below are what would change the result. You can run a new assessment in ${config.decline_reassess_days} days.` } };
   } else {
     const isSenior = decision.kind === 'REFERRAL_SENIOR';
     outcome = { type: 'schedule', schedule: { bookingUrl, withWhom: isSenior ? 'senior underwriter' : 'underwriter',
@@ -482,4 +563,11 @@ function summary(s: { facts: Layer1Facts; profile: Profile; score: number; level
 /** What the firm receives: the record without the underwriter's audit and summary. */
 export function publicResult(result: UnderwritingResult): UnderwritingResult {
   return { ...result, audit: null, underwriterSummary: null };
+}
+
+/** The result without payment plans: what a deployment with binding off shows, whatever was stored when it was completed. */
+export function withoutPaymentOptions(result: UnderwritingResult): UnderwritingResult {
+  if (result.outcome.type !== 'quote') return result;
+  const limits = result.outcome.quote.limits.map(({ paymentOptions: _plans, ...limit }) => limit);
+  return { ...result, outcome: { ...result.outcome, quote: { ...result.outcome.quote, limits } } };
 }

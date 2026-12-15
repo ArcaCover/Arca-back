@@ -33,6 +33,8 @@ const repositoryRoot = path.resolve(currentDirectory, '../../..');
 const encoded = (relativePath: string) => Buffer.from(readFileSync(path.join(repositoryRoot, relativePath), 'utf8')).toString('base64');
 // Runtime secrets live here, one SecureString per environment variable.
 export const SECRETS_PATH = '/arca/prod';
+/** Pilot's secrets (DN-14 §5): its own database, its access token and its keys, apart from production's. */
+export const PILOT_SECRETS_PATH = '/arca/pilot';
 export const GITHUB_DEPLOY_ROLE_NAME = 'arca-github-deploy';
 // The API container's logs (Docker's awslogs driver, deploy/compose.cloudwatch.yaml). deploy/activate.sh names it too.
 // The host's Amazon Linux 2023 image, pinned. "The latest image" resolves at every deploy, and a newer one replaces the
@@ -69,9 +71,31 @@ export const BILLING_ALARMS: ReadonlyArray<{ id: string; metricName: string; des
     description: 'The API refused to start the real webapp (for example the Stripe catalog of its key is not ready) and keeps restarting' },
 ];
 
+/** The managed policy that caps every role of the stack. Created once by the account admin (AWS_DEMO_RUNBOOK). */
+export const STACK_ROLE_BOUNDARY = 'ArcaStackRoleBoundary';
+
+export const SPEND_METRIC_NAMESPACE = 'ARCA/Spend';
+
+/**
+ * The alarms on the API's spend lines (apps/api/src/pipeline/spend-alert.ts; the security review of 2026-12-01). The API writes
+ * one `[spend-alert]` line when a day of scans spends past SPEND_ALERT_APIFY_USD_PER_DAY or SPEND_ALERT_OPENAI_TOKENS_PER_DAY,
+ * at most once a day per provider; the alarm mails the admins. An alert on purpose, not a limit: no scan is ever refused for it.
+ * Provider spend (Apify, OpenAI), never AWS billing or budgets, which stay outside this stack.
+ */
+export const SPEND_ALARMS: ReadonlyArray<{ id: string; metricName: string; description: string; terms: readonly string[] }> = [
+  { id: 'ApifySpend', metricName: 'ApifySpendAlerts', terms: ['[spend-alert] apify'],
+    description: 'A day of scans spent more on Apify than SPEND_ALERT_APIFY_USD_PER_DAY: the API log line says how much' },
+  { id: 'OpenAiSpend', metricName: 'OpenAiSpendAlerts', terms: ['[spend-alert] openai'],
+    description: 'A day of scans used more OpenAI tokens than SPEND_ALERT_OPENAI_TOKENS_PER_DAY: the API log line says how many' },
+];
+
 export class ArcaDemoStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: ArcaDemoStackProps) {
     super(scope, id, props);
+    // Every role this stack makes is capped by a boundary the account admin created by hand (infra/aws/stack-role-boundary.json),
+    // and the CDK execution policy only lets a role be created or changed under it: even a stack that tried could not make
+    // itself an administrator role (the security review of 2026-12-01).
+    iam.PermissionsBoundary.of(this).apply(iam.ManagedPolicy.fromManagedPolicyName(this, 'RoleBoundary', STACK_ROLE_BOUNDARY));
 
     const repository = new ecr.Repository(this, 'Repository', {
       repositoryName: 'arca-demo',
@@ -118,8 +142,9 @@ export class ArcaDemoStack extends cdk.Stack {
     role.addToPolicy(new iam.PolicyStatement({ actions: ['logs:DescribeLogStreams'], resources: [apiLogs.logGroupArn] }));
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['ssm:GetParametersByPath'],
-      resources: [this.formatArn({ service: 'ssm', resource: 'parameter', resourceName: SECRETS_PATH.slice(1) }),
-        this.formatArn({ service: 'ssm', resource: 'parameter', resourceName: `${SECRETS_PATH.slice(1)}/*` })],
+      resources: [SECRETS_PATH, PILOT_SECRETS_PATH].flatMap(path => [
+        this.formatArn({ service: 'ssm', resource: 'parameter', resourceName: path.slice(1) }),
+        this.formatArn({ service: 'ssm', resource: 'parameter', resourceName: `${path.slice(1)}/*` })]),
     }));
 
     // The host only gets the small bootstrap that pulls an image. Everything else it runs travels
@@ -156,6 +181,14 @@ export class ArcaDemoStack extends cdk.Stack {
       }) }],
     });
 
+    // One hop for the instance metadata: the host reaches it, a container on Docker's bridge does not. The API needs no AWS
+    // credentials (its secrets are rendered on the host), and the crawler's Chromium runs inside it: a hop limit of 2 let a
+    // page the crawler loaded reach the host role (the security review of 2026-12-01). Set on the launch template requireImdsv2
+    // creates, after it exists.
+    cdk.Aspects.of(instance).add({ visit: node => {
+      if (node instanceof ec2.CfnLaunchTemplate) node.addPropertyOverride('LaunchTemplateData.MetadataOptions.HttpPutResponseHopLimit', 1);
+    } });
+
     const elasticIp = new ec2.CfnEIP(this, 'ElasticIp', { domain: 'vpc' });
     new ec2.CfnEIPAssociation(this, 'ElasticIpAssociation', {
       allocationId: elasticIp.attrAllocationId,
@@ -182,13 +215,17 @@ export class ArcaDemoStack extends cdk.Stack {
       clientIds: ['sts.amazonaws.com'],
     });
     const [owner, name] = props.githubRepository.split('/');
-    const subjects = [`repo:${props.githubRepository}:ref:refs/heads/main`];
+    // main deploys production; pilot deploys the pilot project (deploy/pilot), which activate.sh keeps apart from production.
+    const branches = ['main', 'pilot'];
+    const subjects = branches.map(branch => `repo:${props.githubRepository}:ref:refs/heads/${branch}`);
     if (props.githubRepositoryIds) {
-      subjects.push(`repo:${owner}@${props.githubRepositoryIds.owner}/${name}@${props.githubRepositoryIds.repository}:ref:refs/heads/main`);
+      for (const branch of branches) {
+        subjects.push(`repo:${owner}@${props.githubRepositoryIds.owner}/${name}@${props.githubRepositoryIds.repository}:ref:refs/heads/${branch}`);
+      }
     }
     const deployRole = new iam.Role(this, 'GithubDeployRole', {
       roleName: GITHUB_DEPLOY_ROLE_NAME,
-      description: `Push images and activate them on the ARCA host, from ${props.githubRepository} main only`,
+      description: `Push images and activate them on the ARCA host, from ${props.githubRepository} main and pilot only`,
       maxSessionDuration: cdk.Duration.hours(1),
       assumedBy: new iam.WebIdentityPrincipal(github.oidcProviderArn, {
         StringEquals: {
@@ -255,6 +292,24 @@ export class ArcaDemoStack extends cdk.Stack {
       }).addAlarmAction(new cloudwatchActions.SnsAction(billingAlerts));
     }
 
+    // Provider spend past a day's threshold, mailed to the same admins as the host alerts (each confirms the subscription email).
+    const spendAlerts = new sns.Topic(this, 'SpendAlertTopic', { displayName: 'ARCA scan spend alerts (API logs)' });
+    for (const email of props.alertEmails) spendAlerts.addSubscription(new subscriptions.EmailSubscription(email));
+    for (const alarm of SPEND_ALARMS) {
+      new logs.MetricFilter(this, `${alarm.id}Filter`, {
+        logGroup: apiLogs, metricNamespace: SPEND_METRIC_NAMESPACE, metricName: alarm.metricName,
+        filterPattern: logs.FilterPattern.allTerms(...alarm.terms), metricValue: '1',
+      });
+      new cloudwatch.Alarm(this, `${alarm.id}Alarm`, {
+        alarmDescription: alarm.description,
+        metric: new cloudwatch.Metric({ namespace: SPEND_METRIC_NAMESPACE, metricName: alarm.metricName, statistic: 'Sum',
+          period: cdk.Duration.minutes(5) }),
+        threshold: 1, evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      }).addAlarmAction(new cloudwatchActions.SnsAction(spendAlerts));
+    }
+
     new cdk.CfnOutput(this, 'EcrRepositoryUri', { value: repository.repositoryUri });
     new cdk.CfnOutput(this, 'InstanceId', { value: instance.instanceId });
     new cdk.CfnOutput(this, 'ElasticIpAddress', { value: elasticIp.ref });
@@ -263,5 +318,6 @@ export class ArcaDemoStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'SecretsPath', { value: SECRETS_PATH });
     new cdk.CfnOutput(this, 'ApiLogGroupName', { value: apiLogs.logGroupName });
     new cdk.CfnOutput(this, 'BillingAlertTopicArn', { value: billingAlerts.topicArn });
+    new cdk.CfnOutput(this, 'SpendAlertTopicArn', { value: spendAlerts.topicArn });
   }
 }
