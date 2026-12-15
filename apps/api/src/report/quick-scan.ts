@@ -1,4 +1,4 @@
-import { adaptScore, type Layer1Result } from '@arca/contracts';
+import { adaptScore, evaluatedAreas, hasInsufficientEvidence, type Layer1Result } from '@arca/contracts';
 import { ATTORNEYS_OUTSIDE_FLORIDA, WEBSITE_UNAVAILABLE, outsideBarState } from '@arca/scoring';
 import { BASE_STYLE, COLORS, escape, isoDay, longDate } from './layout.js';
 
@@ -32,17 +32,7 @@ export const FLORIDA_ONLY_NOTE = (count: { outside: number; total: number } | nu
 
 type PreScore = Pick<Layer1Result['preScore'], 'confidence' | 'categories' | 'flags'>;
 
-const evaluatedAreas = (preScore: PreScore) =>
-  Object.values(preScore.categories).filter(category => category.status !== 'UNKNOWN').length;
-
-// Too little evidence to present the score and the tier as a judgement of the firm: low confidence and fewer than half
-// of the four categories evaluated (DN-12 §12). The live scan of hklaw.com printed 3 / 100, CRITICAL, from one partial
-// category; that was a gap in what we could see, not a verdict. WEBSITE_UNAVAILABLE is left to its sibling state below,
-// which has its own words. The front applies the same rule to /score and the webapp (hasInsufficientEvidence in
-// Arca-front lib/api/adapt.ts).
-export function hasInsufficientEvidence(preScore: PreScore) {
-  return preScore.confidence === 'LOW' && evaluatedAreas(preScore) < 2 && !preScore.flags.includes(WEBSITE_UNAVAILABLE);
-}
+// The thin-evidence rule and the count of evaluated areas are the ones /score uses, from @arca/contracts (views.ts).
 
 /**
  * Why the report shows no number and no tier, or null when it shows them. An unreadable website comes first: there is no
@@ -62,14 +52,14 @@ function notRatedNote(evaluated: number) {
   'A full assessment fills in what public sources cannot show.'].join(' ');
 }
 
-const SOURCE_NAMES: Record<string, string> = { website: 'Firm website', bar: 'Florida Bar', avvo: 'Avvo' };
+const SOURCE_NAMES: Record<string, string> = { website: 'Firm website', bar: 'Florida Bar', avvo: 'Lawyer review directory' };
 
 function sourceLine(name: string, source: Layer1Result['sources'][keyof Layer1Result['sources']]) {
   const searched = source.attorneysSearched ?? null;
   const found = source.attorneysFound ?? null;
   const coverage = searched && found !== null ? `, ${found} of ${searched} attorneys matched` : '';
   // A directory that was skipped was never asked, so it was not unavailable. It is said the way /score says it ("We
-  // could not look your firm up on Avvo."), whatever the reason: INSUFFICIENT_IDENTITY also covers a firm that was
+  // could not look your firm up in the lawyer review directory."), whatever the reason: INSUFFICIENT_IDENTITY also covers a firm that was
   // identified but has no attorney names and no verified city, so "the firm could not be identified" would be false.
   const state = source.status === 'ok' ? 'complete' : source.status === 'partial' ? 'partial'
     : source.status === 'skipped' ? 'not searched; we could not look the firm up there' : 'unavailable';
@@ -88,11 +78,9 @@ export function renderQuickScanHtml(result: Layer1Result, status: 'COMPLETED' | 
   const facts = [place, view.firm.practice, view.firm.attorneys ? `${view.firm.attorneys} attorneys` : null].filter(Boolean) as string[];
   // When the firm name fell back to the domain, the title already is the domain: the line under it does not repeat it.
   const details = [...(view.firm.name === result.domain ? [] : [result.domain]), ...facts];
-  // With attorneys licensed outside Florida, the bar-record share is of the Florida attorneys only.
+  // signalsToCards already says the bar-record share is of the Florida attorneys when some are licensed elsewhere.
   const floridaOnly = result.preScore.flags.includes(ATTORNEYS_OUTSIDE_FLORIDA);
-  const signals = view.signals.map(signal => floridaOnly && signal.id === 'B3' && result.signals.bar.B3_consistency !== null
-    ? { ...signal, label: `${Math.round(result.signals.bar.B3_consistency * 100)}% of the firm's Florida attorneys matched a Florida Bar record` }
-    : signal);
+  const signals = view.signals;
   const helping = signals.filter(signal => signal.positive);
   const holding = signals.filter(signal => !signal.positive);
   const list = (items: typeof helping, mark: string) => items.length
@@ -103,7 +91,7 @@ export function renderQuickScanHtml(result: Layer1Result, status: 'COMPLETED' | 
   const withheld = scoreWithheld(result.preScore);
   const notes = [
     withheld === 'WEBSITE_UNAVAILABLE' ? null
-      : view.incomplete ? `Some sources did not answer in full${withheld ? '.' : ', so this score rests on partial evidence.'}` : null,
+      : view.evidence.kind !== 'complete' ? `Some sources did not answer in full${withheld ? '.' : ', so this score rests on partial evidence.'}` : null,
     view.decisionWithheld ? 'There is not enough public evidence yet for an underwriting decision.' : null,
     floridaOnly && withheld !== 'WEBSITE_UNAVAILABLE' ? FLORIDA_ONLY_NOTE(outsideBarState(result.preScore)) : null,
   ].filter(Boolean) as string[];
@@ -135,7 +123,10 @@ export function renderQuickScanHtml(result: Layer1Result, status: 'COMPLETED' | 
   <h2>AI Governance Score by category</h2>
   ${view.categories.map(category => {
     const share = category.score === null ? 0 : Math.max(0, Math.min(100, (category.score / category.max) * 100));
-    const partial = category.status === 'KNOWN' ? '' : `<div class="partial">${category.status === 'PARTIAL' ? 'partial evidence' : 'not enough evidence'}</div>`;
+    // Reputation has been context only since bank 4.0 (contracts 0.6.0): said as /score says it.
+    const caption = !category.scored ? 'context only, not scored'
+      : category.status === 'KNOWN' ? null : category.status === 'PARTIAL' ? 'partial evidence' : 'not enough evidence';
+    const partial = caption ? `<div class="partial">${caption}</div>` : '';
     return `<div class="category"><div>${escape(category.label)}${partial}</div><div class="bar"><span style="width:${share}%"></span></div><div class="points">${category.score ?? '—'} / ${category.max}</div></div>`;
   }).join('')}
 
@@ -148,7 +139,7 @@ export function renderQuickScanHtml(result: Layer1Result, status: 'COMPLETED' | 
   <ul class="sources">${(['website', 'bar', 'avvo'] as const).map(name => `<li>${escape(sourceLine(name, result.sources[name]))}</li>`).join('')}</ul>
 
   <footer>This pre-score is based only on public information observed on ${escape(date)}: the firm's website, the Florida Bar
-  directory and Avvo. It is not an offer of insurance, a quote or an underwriting decision. A full assessment adds what public
-  sources cannot show, such as how the firm reviews AI-assisted work. Scan ${escape(result.scanId)}.</footer>
+  directory and a lawyer review directory. A full assessment adds what public sources cannot show, such as how the firm reviews AI-assisted work.
+  Scan ${escape(result.scanId)}.</footer>
 </body></html>`;
 }

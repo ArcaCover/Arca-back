@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Layer1Result } from './layer1.js';
-import { AssessmentResult, DomainKey } from './layer2.js';
+import { AssessmentResult, DomainKey, Policy } from './layer2.js';
 
 // The HTTP surface of the private webapp (DN-10, DN-11): organizations, members, billing, the action plan, the activity
 // and the platform admin.
@@ -82,7 +82,14 @@ export const AnalysisView = z.object({
   scanId: z.string().min(1), domain: z.string().min(1), scanStatus: z.enum(['COMPLETED', 'PARTIAL']), claimedAt: timestamp,
   layer1: Layer1Result, assessment: AssessmentResult.nullable(),
 }).strict();
-export const ClaimResponse = z.object({ claimId: z.string().min(1), email: z.string().email(), expiresAt: timestamp }).strict();
+/**
+ * GET /orgs/:id/policies (0.7.0): a policy the organization bought, as the platform shows it. The terms are the assessment's `Policy`,
+ * the one definition of a policy's shape, plus the insured firm: the organization's name and the domain it was assessed under. Only
+ * issued policies are listed, so here `policyNumber`, `issuedAt`, `effectiveFrom` and `effectiveTo` always have a value.
+ */
+export const PolicyInsured = z.object({ name: z.string().min(1), domain: z.string().min(1).nullable() }).strict();
+export const PolicyView = Policy.extend({ insured: PolicyInsured }).strict();
+
 export const UrlResponse = z.object({ url: z.string().min(1) }).strict();
 export const DeletionRequestView = z.object({
   id: z.string().min(1), orgId: z.string().min(1), reason: z.string(), status: z.enum(['pending', 'approved', 'rejected']),
@@ -240,9 +247,16 @@ export const BillingSyncRequest = z.object({ sessionId: z.string().regex(/^cs_(t
 // again on Stripe's page. The profile travels with POST /orgs and the back keeps it beside the organization (org_profiles).
 export const ORG_CONTACT_ROLES = ['managing_partner', 'partner', 'office_manager', 'other'] as const;
 export type OrgContactRole = (typeof ORG_CONTACT_ROLES)[number];
-// Attorneys at the firm, in the bands the form offers.
+// Attorneys at the firm, in the bands the form offered until 0.6.2. Still stored beside the exact count, derived from it.
 export const ATTORNEY_RANGES = ['1', '2-5', '6-20', '21-50', '50+'] as const;
 export type AttorneyRange = (typeof ATTORNEY_RANGES)[number];
+/** The exact attorney count (0.6.2): the bounds of the assessment's B1, so the form and the premium count the same way. */
+export const ATTORNEY_COUNT_MIN = 1;
+export const ATTORNEY_COUNT_MAX = 500;
+/** The band an exact count falls in. */
+export function attorneyRangeOf(count: number): AttorneyRange {
+  return count <= 1 ? '1' : count <= 5 ? '2-5' : count <= 20 ? '6-20' : count <= 50 ? '21-50' : '50+';
+}
 // The 50 states and the District of Columbia, as USPS writes them: the billing address and where the firm practices.
 export const US_STATES = [
   'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'DC', 'FL', 'GA', 'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD', 'MA', 'MI',
@@ -260,6 +274,26 @@ const phone = z.preprocess(blankAsNull, z.string().trim().max(20).regex(/^\+?[0-
 // An EIN is nine digits; Stripe's us_ein tax id wants it as 12-3456789.
 const ein = z.preprocess(blankAsNull, z.string().trim().regex(/^\d{2}-?\d{7}$/)
   .transform(value => { const digits = value.replace('-', ''); return `${digits.slice(0, 2)}-${digits.slice(2)}`; }).nullable().optional());
+/**
+ * What the pre-checkout can fill in from the scan and the assessment (0.7.0), so the firm is not asked again for what Arca already
+ * knows. Every field is null when it is not known: a partial scan may have no identity, and there may be no assessment yet. Not
+ * asked here, and still typed in by the firm: the contact's name and role, the EIN and the ZIP code.
+ */
+export const ClaimPrefill = z.object({
+  firmName: z.string().nullable(), addressStreet: z.string().nullable(), city: z.string().nullable(),
+  /** Only the state whose Bar registry confirmed a licence: never a guess from the website. */
+  state: usState.nullable(),
+  phone: z.string().nullable(),
+  attorneyCount: z.number().int().min(ATTORNEY_COUNT_MIN).max(ATTORNEY_COUNT_MAX).nullable(),
+  /**
+   * `assessment`: the firm's own answer (B1) in its completed assessment, the count the quote was priced on. The form locks it, and
+   * POST /orgs refuses another. `estimate`: from the website's team or the Bar's matches, a starting point the firm can correct.
+   */
+  attorneyCountSource: z.enum(['assessment', 'estimate']).nullable(),
+}).strict();
+// `prefill` is optional (0.7.0): the front ships first and must keep reading a back that does not send it yet. This back always does.
+export const ClaimResponse = z.object({ claimId: z.string().min(1), email: z.string().email(), expiresAt: timestamp,
+  prefill: ClaimPrefill.optional() }).strict();
 export const OrgProfileInput = z.object({
   contactName: z.string().trim().min(1).max(120),
   contactRole: z.enum(ORG_CONTACT_ROLES),
@@ -271,10 +305,13 @@ export const OrgProfileInput = z.object({
     line1: z.string().trim().min(1).max(200), city: z.string().trim().min(1).max(100), state: usState,
     postalCode: z.string().trim().regex(/^\d{5}(-\d{4})?$/),
   }).strict(),
-  attorneyRange: z.enum(ATTORNEY_RANGES),
+  // The exact count since 0.6.2. The band alone is what a form of 0.6.1 sends, and stays accepted; one of the two is required.
+  attorneyCount: z.number().int().min(ATTORNEY_COUNT_MIN).max(ATTORNEY_COUNT_MAX).optional(),
+  attorneyRange: z.enum(ATTORNEY_RANGES).optional(),
   practiceStates: z.array(usState).min(1).max(US_STATES.length)
     .refine(states => new Set(states).size === states.length, 'A state appears twice'),
-}).strict();
+}).strict().refine(profile => profile.attorneyCount !== undefined || profile.attorneyRange !== undefined,
+  { message: 'How many attorneys work at the firm is required', path: ['attorneyCount'] });
 // POST /orgs with the profile: the request 0.4.0 knows, plus an optional profile, so a caller without one keeps working.
 export const CreateOrgWithProfileRequest = CreateOrgRequest.extend({ profile: OrgProfileInput.optional() }).strict();
 // POST /orgs/:id/billing/checkout (DN-13 §19): the hosted page (UrlResponse, the default) or Checkout embedded in ARCA's page
@@ -294,7 +331,10 @@ export type MeResponse = z.infer<typeof MeResponse>;
 export type MemberView = z.infer<typeof MemberView>;
 export type InvitationView = z.infer<typeof InvitationView>;
 export type AnalysisView = z.infer<typeof AnalysisView>;
+export type PolicyInsured = z.infer<typeof PolicyInsured>;
+export type PolicyView = z.infer<typeof PolicyView>;
 export type ClaimResponse = z.infer<typeof ClaimResponse>;
+export type ClaimPrefill = z.infer<typeof ClaimPrefill>;
 export type UrlResponse = z.infer<typeof UrlResponse>;
 export type DeletionRequestView = z.infer<typeof DeletionRequestView>;
 export type AdminOrgView = z.infer<typeof AdminOrgView>;

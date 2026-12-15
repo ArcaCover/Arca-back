@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { LIVE_DEBUG_APIFY_SPEND_CEILING_USD, LIVE_DEBUG_OPENAI_MAX_REQUESTS_PER_SCAN, loadEnv } from '../../src/config/env.js';
 import { listenHostname } from '../../src/config/mode.js';
@@ -209,6 +210,15 @@ describe('ARCA_MODE', () => {
     expect(loadEnv({ ...base, SOURCE_MODE: 'mock', STORAGE_BACKEND: 'memory', ARCA_DEPLOYMENT: 'aws' })).toMatchObject({ mode: 'production' });
     expect(loadEnv({ ...base, ...database, ...liveKeys, ARCA_MODE: 'production', ARCA_DEPLOYMENT: 'aws' })).toMatchObject({ mode: 'production' });
   });
+  it('runs live-debug in the pilot deployment only, and only behind a long access token', () => {
+    const pilot = { ...base, ...database, ...liveKeys, ARCA_MODE: 'live-debug', ARCA_DEPLOYMENT: 'aws-pilot' };
+    expect(() => loadEnv(pilot)).toThrow(/PILOT_ACCESS_TOKEN/);
+    expect(() => loadEnv({ ...pilot, PILOT_ACCESS_TOKEN: 'short' })).toThrow(/PILOT_ACCESS_TOKEN/);
+    expect(loadEnv({ ...pilot, PILOT_ACCESS_TOKEN: 'x'.repeat(32) })).toMatchObject({ mode: 'live-debug' });
+    expect(() => loadEnv({ ...base, ARCA_MODE: 'mock', ARCA_DEPLOYMENT: 'aws-pilot', PILOT_ACCESS_TOKEN: 'x'.repeat(32) })).toThrow(/aws-pilot/);
+    expect(() => loadEnv({ ...base, ...database, ...liveKeys, ARCA_DEPLOYMENT: 'aws-pilot', PILOT_ACCESS_TOKEN: 'x'.repeat(32) })).toThrow(/aws-pilot/);
+    expect(listenHostname('live-debug', true)).toBeUndefined();
+  });
   it('listens on loopback only in debug modes', () => {
     expect(listenHostname('mock')).toBe('127.0.0.1');
     expect(listenHostname('live-debug')).toBe('127.0.0.1');
@@ -354,5 +364,24 @@ describe('webapp providers (DN-13 §7.1)', () => {
     for (const from of ['ARCA', 'ARCA <no-reply>', 'ARCA <no-reply@arcacover.com>\r\nBcc: x@y.co', 'a@b.co, c@d.co', '"A" <a@b.co> <c@d.co>']) {
       expect(() => loadEnv({ ...real, EMAIL_FROM: from }), from).toThrow('EMAIL_FROM');
     }
+  });
+});
+
+describe('BINDING_ENABLED', () => {
+  const local = { ...base, SOURCE_MODE: 'mock', STORAGE_BACKEND: 'memory' };
+  it('defaults to on in mock and off everywhere else', () => {
+    expect(loadEnv({ ...base, ARCA_MODE: 'mock' }).bindingEnabled).toBe(true);
+    expect(loadEnv(local).bindingEnabled).toBe(false);
+    expect(loadEnv({ ...local, BINDING_ENABLED: '' }).bindingEnabled).toBe(false);
+  });
+  it('follows an explicit value in any mode, and refuses anything but true or false', () => {
+    expect(loadEnv({ ...local, BINDING_ENABLED: 'true' }).bindingEnabled).toBe(true);
+    expect(loadEnv({ ...base, ARCA_MODE: 'mock', BINDING_ENABLED: 'false' }).bindingEnabled).toBe(false);
+    expect(() => loadEnv({ ...local, BINDING_ENABLED: 'yes' })).toThrow();
+  });
+  it('is on in the production deployment (the Lloyd\'s Lab demo runs there) and in pilot', () => {
+    const value = (file: string) => /^BINDING_ENABLED=(.*)$/m.exec(readFileSync(new URL(`../../../../deploy/${file}`, import.meta.url), 'utf8'))?.[1];
+    expect(value('production.env')).toBe('true');
+    expect(value('pilot/pilot.env')).toBe('true');
   });
 });

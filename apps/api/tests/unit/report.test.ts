@@ -4,7 +4,8 @@ import { createApp } from '../../src/http/app.js';
 import { InMemoryRepository } from '../../src/repositories/in-memory.js';
 import { issueSessionToken } from '../../src/auth/session-token.js';
 import { PublicDomainResolver } from '../../src/pipeline/domain-resolution.js';
-import { FLORIDA_ONLY_NOTE, WEBSITE_UNREAD_NOTE, hasInsufficientEvidence, renderQuickScanHtml, reportFilename, scoreWithheld }
+import { hasInsufficientEvidence } from '@arca/contracts';
+import { FLORIDA_ONLY_NOTE, WEBSITE_UNREAD_NOTE, renderQuickScanHtml, reportFilename, scoreWithheld }
   from '../../src/report/quick-scan.js';
 import { Layer1Result } from '@arca/contracts';
 import { evaluateLayer1Evidence } from '@arca/scoring';
@@ -26,7 +27,19 @@ describe('Quick Scan Report content', () => {
       expect(html).toContain(label);
     }
     expect(html).toContain('AI usage policy published on the website');
-    expect(html).toMatch(/not an offer of insurance/i);
+    expect(html).not.toMatch(/provisional|indicative|estimate|not an offer of insurance|\bdemo\b|draft/i);
+  });
+
+  it('names the Florida Bar but never the commercial lawyer directory', () => {
+    const result = fixtureResult();
+    Object.assign(result.signals.avvo, { A1_avgRating: 9.2, A3_avgReviewRating: 4.8, A3_totalReviews: 31,
+      A6_hasAwards: true, A6_awardsCount: 1, A6_topAward: "Clients' Choice" });
+    result.sources.avvo = { ...result.sources.avvo, status: 'partial' };
+    const html = renderQuickScanHtml(result, 'PARTIAL');
+    expect(html).toContain('Average peer rating of 9.2 out of 10 <em>Lawyer review directory</em>');
+    expect(html).toContain('Lawyer review directory: partial');
+    expect(html).toContain('Florida Bar');
+    expect(html).not.toMatch(/avvo/i);
   });
 
   it('says plainly when evidence is partial and no decision can be made', () => {
@@ -57,14 +70,14 @@ describe('Quick Scan Report content', () => {
       // The score block says why; the generic notice about sources is not repeated, and no decision is implied.
       expect(html).not.toMatch(/did not answer in full/i);
       expect(html).toMatch(/not enough public evidence yet for an underwriting decision/i);
-      expect(html).toMatch(/not an offer of insurance, a quote or an underwriting decision/i);
+      expect(html).not.toMatch(/not an offer of insurance/i);
       // The firm name falls back to the domain, the one thing known about a site that was not read.
       expect(html).toContain(`<h1>${domain}</h1>`);
       expect(html.match(new RegExp(domain.replaceAll('.', '\\.'), 'g'))).toHaveLength(2);
       expect(html).toContain('Firm website: unavailable');
       // The directories were never asked: they were skipped, not unavailable.
       expect(html).toContain('Florida Bar: not searched; we could not look the firm up there');
-      expect(html).toContain('Avvo: not searched; we could not look the firm up there');
+      expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
       expect(html).not.toMatch(/REFERRAL|referral|declin|premium|\$|approved|eligible|coverage/);
     });
 
@@ -79,7 +92,7 @@ describe('Quick Scan Report content', () => {
     const html = renderQuickScanHtml(result, 'PARTIAL');
     expect(html).toContain('<h1>Smith Law</h1>');
     expect(html).toContain('Florida Bar: complete');
-    expect(html).toContain('Avvo: not searched; we could not look the firm up there');
+    expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
     expect(html).not.toMatch(/could not be identified/i);
   });
 
@@ -232,7 +245,7 @@ describe('Quick Scan Report with too little evidence to rate', () => {
     const html = renderQuickScanHtml(thinEvidence(), 'PARTIAL');
     expect(html).toContain('Professional Standing');
     expect(html).toContain('3 / 30');
-    expect(html).toContain('Avvo: not searched; we could not look the firm up there');
+    expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
     expect(html).toMatch(/not enough public evidence yet for an underwriting decision/i);
     expect(html).toContain('<li>Some sources did not answer in full.</li>');
     expect(html).not.toMatch(/score rests on partial evidence/);
