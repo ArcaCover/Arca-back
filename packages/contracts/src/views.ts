@@ -20,7 +20,9 @@ type Signals = Layer1Result["signals"];
 
 const WEBSITE = "Website scan";
 const BAR = "Florida Bar";
-const AVVO = "Avvo";
+// The commercial lawyer directory is never named to the visitor: it scores nothing, and naming it beside the
+// Florida Bar would suggest it weighs the same. The Florida Bar, the official source, is named.
+const REVIEW_DIRECTORY = "Lawyer review directory";
 
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 const rounded = (value: number) => (Number.isInteger(value) ? String(value) : value.toFixed(1));
@@ -153,13 +155,13 @@ const DESCRIPTORS: Array<{ rule: string; source: string; label: (s: Signals) => 
   },
   {
     rule: "A1",
-    source: AVVO,
+    source: REVIEW_DIRECTORY,
     label: ({ avvo }) => avvo.A1_avgRating === null ? null
       : `Average peer rating of ${rounded(avvo.A1_avgRating)} out of 10`,
   },
   {
     rule: "A3",
-    source: AVVO,
+    source: REVIEW_DIRECTORY,
     label: ({ avvo }) => {
       const { A3_avgReviewRating: rating, A3_totalReviews: total } = avvo;
       if (rating === null || total === null) return null;
@@ -169,7 +171,7 @@ const DESCRIPTORS: Array<{ rule: string; source: string; label: (s: Signals) => 
   },
   {
     rule: "A6",
-    source: AVVO,
+    source: REVIEW_DIRECTORY,
     label: ({ avvo }) => {
       if (avvo.A6_hasAwards === null) return null;
       if (!avvo.A6_hasAwards) return "No peer awards recorded";
@@ -334,7 +336,7 @@ const CATEGORIES: Array<{ key: keyof Layer1Result["preScore"]["categories"]; lab
 // How each directory reads in a sentence: as its subject, and after "look your firm up".
 const DIRECTORIES = [
   { key: "bar", name: "the Florida Bar register", where: "in the Florida Bar register" },
-  { key: "avvo", name: "Avvo", where: "on Avvo" },
+  { key: "avvo", name: "the lawyer review directory", where: "in the lawyer review directory" },
 ] as const;
 
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;

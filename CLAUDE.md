@@ -28,6 +28,22 @@ MGA 100% digital de seguro de **AI Professional Malpractice** para firmas de abo
 9. **Todo en inglés** — código, variables, comentarios, respuestas de API, commits
 10. **Ningún valor ajustable hardcodeado** — va al config de underwriting
 
+### Decisiones con disparador
+
+- **Nombre del asegurado.** El nombre del asegurado en una póliza se lee de la organización, no se congela al emitir. Si la
+  organización se renombra, cambia en sus pólizas. Decidido así porque no hay pólizas reales ni carrier.
+  **DISPARADOR:** cuando haya carrier, antes de emitir la primera póliza real, el nombre debe congelarse al emitir — necesita
+  migración.
+
+### Otras decisiones
+
+- **Ver pólizas no exige acceso pagado.** `GET /orgs/:id/policies` no pide suscripción ni póliza vigente: una póliza vencida
+  sigue siendo un documento del cliente y tiene que poder verla.
+- **Comprar no exige acceso pagado.** `POST /orgs/:id/analyses` deja a una organización sin suscripción ni póliza vigente
+  adjuntar un análisis **solo** si es una cotización comprable ahora (`isPurchasableQuote`: completada, `quote`, config con
+  `payment` y `policy`) y `BINDING_ENABLED` está encendido; cualquier otro análisis sigue en `402`. No abre el portal: leer
+  análisis sigue exigiendo acceso pagado. Cubre el checkout abandonado que vuelve con un scan nuevo.
+
 ---
 
 ## 3. Las tres capas
@@ -141,6 +157,11 @@ Cada assessment congela su config en `bank_snapshot`. **Todo cálculo posterior 
 - Número: `ARCA-{policy.number_state}-{YYYY}-{NNNNNN}`, de `public.policy_number_seq`, en la base, nunca en código
 - Migración: `supabase/migrations/20261203000000_policies.sql` (RPCs `open_pending_policy`, `set_policy_checkout`,
   `issue_paid_policy`, `policy_in_force`)
+
+**Pólizas en la webapp:** `GET /orgs/:id/policies` (sesión de la organización, `org.read`, sin exigir acceso pagado: una
+póliza vencida sigue siendo del cliente) devuelve `PolicyView[]`: el `Policy` de `layer2.ts` extendido con `insured`
+(nombre de la organización y dominio del scan). Solo `issued`, la emitida más reciente primero; sin pólizas, `[]`. Una
+sola definición de la forma: `PolicyView = Policy.extend(...)`, nunca una copia.
 
 **Acceso a Capa 3:** una organización tiene acceso si tiene suscripción activa **o** una póliza con `status = 'issued'`
 vigente hoy (día de America/New_York, `effective_from <= hoy < effective_to`). `OrgAccess.paidAccess`. No se activa una

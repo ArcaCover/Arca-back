@@ -30,6 +30,18 @@ describe('Quick Scan Report content', () => {
     expect(html).not.toMatch(/provisional|indicative|estimate|not an offer of insurance|\bdemo\b|draft/i);
   });
 
+  it('names the Florida Bar but never the commercial lawyer directory', () => {
+    const result = fixtureResult();
+    Object.assign(result.signals.avvo, { A1_avgRating: 9.2, A3_avgReviewRating: 4.8, A3_totalReviews: 31,
+      A6_hasAwards: true, A6_awardsCount: 1, A6_topAward: "Clients' Choice" });
+    result.sources.avvo = { ...result.sources.avvo, status: 'partial' };
+    const html = renderQuickScanHtml(result, 'PARTIAL');
+    expect(html).toContain('Average peer rating of 9.2 out of 10 <em>Lawyer review directory</em>');
+    expect(html).toContain('Lawyer review directory: partial');
+    expect(html).toContain('Florida Bar');
+    expect(html).not.toMatch(/avvo/i);
+  });
+
   it('says plainly when evidence is partial and no decision can be made', () => {
     const result = fixtureResult({});
     result.preScore.assessmentStatus = 'INSUFFICIENT_EVIDENCE';
@@ -65,7 +77,7 @@ describe('Quick Scan Report content', () => {
       expect(html).toContain('Firm website: unavailable');
       // The directories were never asked: they were skipped, not unavailable.
       expect(html).toContain('Florida Bar: not searched; we could not look the firm up there');
-      expect(html).toContain('Avvo: not searched; we could not look the firm up there');
+      expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
       expect(html).not.toMatch(/REFERRAL|referral|declin|premium|\$|approved|eligible|coverage/);
     });
 
@@ -80,7 +92,7 @@ describe('Quick Scan Report content', () => {
     const html = renderQuickScanHtml(result, 'PARTIAL');
     expect(html).toContain('<h1>Smith Law</h1>');
     expect(html).toContain('Florida Bar: complete');
-    expect(html).toContain('Avvo: not searched; we could not look the firm up there');
+    expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
     expect(html).not.toMatch(/could not be identified/i);
   });
 
@@ -233,7 +245,7 @@ describe('Quick Scan Report with too little evidence to rate', () => {
     const html = renderQuickScanHtml(thinEvidence(), 'PARTIAL');
     expect(html).toContain('Professional Standing');
     expect(html).toContain('3 / 30');
-    expect(html).toContain('Avvo: not searched; we could not look the firm up there');
+    expect(html).toContain('Lawyer review directory: not searched; we could not look the firm up there');
     expect(html).toMatch(/not enough public evidence yet for an underwriting decision/i);
     expect(html).toContain('<li>Some sources did not answer in full.</li>');
     expect(html).not.toMatch(/score rests on partial evidence/);

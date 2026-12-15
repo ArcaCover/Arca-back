@@ -52,14 +52,14 @@ function notRatedNote(evaluated: number) {
   'A full assessment fills in what public sources cannot show.'].join(' ');
 }
 
-const SOURCE_NAMES: Record<string, string> = { website: 'Firm website', bar: 'Florida Bar', avvo: 'Avvo' };
+const SOURCE_NAMES: Record<string, string> = { website: 'Firm website', bar: 'Florida Bar', avvo: 'Lawyer review directory' };
 
 function sourceLine(name: string, source: Layer1Result['sources'][keyof Layer1Result['sources']]) {
   const searched = source.attorneysSearched ?? null;
   const found = source.attorneysFound ?? null;
   const coverage = searched && found !== null ? `, ${found} of ${searched} attorneys matched` : '';
   // A directory that was skipped was never asked, so it was not unavailable. It is said the way /score says it ("We
-  // could not look your firm up on Avvo."), whatever the reason: INSUFFICIENT_IDENTITY also covers a firm that was
+  // could not look your firm up in the lawyer review directory."), whatever the reason: INSUFFICIENT_IDENTITY also covers a firm that was
   // identified but has no attorney names and no verified city, so "the firm could not be identified" would be false.
   const state = source.status === 'ok' ? 'complete' : source.status === 'partial' ? 'partial'
     : source.status === 'skipped' ? 'not searched; we could not look the firm up there' : 'unavailable';
@@ -139,7 +139,7 @@ export function renderQuickScanHtml(result: Layer1Result, status: 'COMPLETED' | 
   <ul class="sources">${(['website', 'bar', 'avvo'] as const).map(name => `<li>${escape(sourceLine(name, result.sources[name]))}</li>`).join('')}</ul>
 
   <footer>This pre-score is based only on public information observed on ${escape(date)}: the firm's website, the Florida Bar
-  directory and Avvo. A full assessment adds what public sources cannot show, such as how the firm reviews AI-assisted work.
+  directory and a lawyer review directory. A full assessment adds what public sources cannot show, such as how the firm reviews AI-assisted work.
   Scan ${escape(result.scanId)}.</footer>
 </body></html>`;
 }
