@@ -116,13 +116,17 @@ so `OPENAI_API_KEY` is required too.
 
 ```bash
 cd infra/aws
-npx cdk diff --profile arca-deploy --method template -c alertEmails=neoprotecciones@gmail.com,jesusdel1611@gmail.com
-npx cdk deploy --profile arca-deploy -c alertEmails=neoprotecciones@gmail.com,jesusdel1611@gmail.com \
+npx cdk diff --profile arca-deploy --method template -c "alertEmails=$(cat .alert-emails)"
+npx cdk deploy --profile arca-deploy -c "alertEmails=$(cat .alert-emails)" \
   --require-approval broadening
 ```
 
 `alertEmails` is required on every deploy, because leaving it out would remove the subscriptions.
 Each address receives an AWS email and must confirm it before alerts arrive.
+
+The addresses live in `infra/aws/.alert-emails`, one comma-separated line that is not committed. If it
+is missing (a fresh clone), write the addresses in use first: the deploy drops any address left out.
+To change one, edit the file and deploy. The billing alarms are subscribed apart from this list (step 9).
 
 Record the outputs `ElasticIpAddress` and `GithubDeployRoleArn`.
 
