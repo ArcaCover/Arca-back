@@ -1,12 +1,74 @@
-// What the two reports share, so the assessment report looks like the Quick Scan Report: the escaping, the palette,
-// the date format and the A4 page both are laid out on.
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+
+// What the two reports share: the escaping, the date format, and the brand base both are printed on (the palette, the
+// two brand fonts, the logo and the A4 page). The renderer refuses every request (pdf.ts), so everything a report needs
+// is inside the page itself: the fonts as data URLs, the logo as inline SVG.
 
 export const escape = (value: string) => value.replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 
-// Brand palette (Arca-front CLAUDE.md §5). Red stays reserved for alerts, so findings that hold
-// the score back are marked in dark gold, as /assessment/results does.
-export const COLORS = { marino: '#1C2C5B', cielo: '#6CABDD', oro: '#FFC659', oroOscuro: '#D4A12A', bruma: '#E4F4F7' };
+// Brand palette (Arca-front CLAUDE.md §5), resolved here: the app's token layer does not exist in print. Red is
+// functional and stays minimal (the Quick Scan's critical tier); findings that hold the score back are marked in dark
+// gold, as /assessment/results does; green marks a positive signal.
+export const COLORS = {
+  marino: '#1C2C5B', marino80: '#49567C', marino20: '#D2D5DE', marino10: '#E8EAEF',
+  cielo: '#6CABDD', cielo20: '#E2EEF8', bruma: '#E4F4F7',
+  oro: '#FFC659', oroOscuro: '#D4A12A', verde: '#1E9E74', rojo: '#EC3325',
+};
+
+// The brand fonts (SIL Open Font License), latin subset, from @fontsource: the same files Arca-front serves. Read once,
+// when this module loads, never per render. A missing file fails the API's start, not a client's PDF.
+const require = createRequire(import.meta.url);
+const woff2 = (file: string) => {
+  const [, family] = /^(.+)-latin-\d+-normal\.woff2$/.exec(file)!;
+  return readFileSync(require.resolve(`@fontsource/${family}/files/${file}`)).toString('base64');
+};
+const FONT_FILES: Array<[family: string, weight: number, file: string]> = [
+  ['Space Grotesk', 500, 'space-grotesk-latin-500-normal.woff2'],
+  ['Space Grotesk', 600, 'space-grotesk-latin-600-normal.woff2'],
+  ['Space Grotesk', 700, 'space-grotesk-latin-700-normal.woff2'],
+  ['Mulish', 400, 'mulish-latin-400-normal.woff2'],
+  ['Mulish', 700, 'mulish-latin-700-normal.woff2'],
+];
+export const FONT_FACES = FONT_FILES.map(([family, weight, file]) =>
+  `@font-face{font-family:'${family}';font-style:normal;font-weight:${weight};font-display:block;` +
+  `src:url(data:font/woff2;base64,${woff2(file)}) format('woff2');}`).join('\n');
+
+/** The page both reports are laid out on. The renderer prints with preferCSSPageSize, so this rule sets the margins. */
+export const PAGE_RULE = '@page{ size:A4 portrait; margin:13mm 16mm 13mm; }';
+
+/** The palette as custom properties, the two font stacks, and the page: the top of every report's style sheet. */
+export const BRAND_STYLE = `
+${FONT_FACES}
+:root{
+  --marino:${COLORS.marino}; --marino-80:${COLORS.marino80}; --marino-20:${COLORS.marino20}; --marino-10:${COLORS.marino10};
+  --cielo:${COLORS.cielo}; --cielo-20:${COLORS.cielo20}; --bruma:${COLORS.bruma};
+  --oro:${COLORS.oro}; --oro-oscuro:${COLORS.oroOscuro}; --verde:${COLORS.verde}; --rojo:${COLORS.rojo};
+  --display:'Space Grotesk',Helvetica,Arial,sans-serif;
+  --body:'Mulish',Helvetica,Arial,sans-serif;
+}
+${PAGE_RULE}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { font-family: var(--body); color: var(--marino); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+`;
+
+/** The Arca wordmark, colorway white-marino, inline: the official file without its metadata block. Sized by its CSS. */
+export const LOGO_SVG = `<svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 -8 1294 412" role="img" aria-label="Arca">
+  <g fill="#1C2C5B">
+    <path d="M 128.00,324.00 125.00,322.00 107.00,316.00 89.00,307.00 87.00,307.00 83.00,304.00 67.00,296.00 54.00,287.00 50.00,286.00 13.00,360.00 11.00,362.00 11.00,364.00 8.00,370.00 6.00,372.00 0.00,384.00 0.00,389.00 5.00,393.00 92.00,393.00 97.00,390.00 103.00,379.00 103.00,377.00 128.00,328.00 Z"></path>
+    <path d="M 362.00,325.00 362.00,327.00 393.00,389.00 399.00,393.00 486.00,393.00 491.00,389.00 491.00,384.00 487.00,378.00 442.00,287.00 440.00,285.00 423.00,296.00 416.00,299.00 414.00,301.00 392.00,312.00 390.00,312.00 385.00,315.00 383.00,315.00 370.00,321.00 365.00,322.00 Z"></path>
+    <path d="M 4.00,181.00 5.00,182.00 6.00,194.00 7.00,195.00 8.00,202.00 12.00,214.00 19.00,229.00 23.00,234.00 26.00,240.00 33.00,249.00 51.00,267.00 61.00,275.00 81.00,288.00 102.00,299.00 104.00,299.00 119.00,306.00 146.00,315.00 149.00,315.00 150.00,316.00 153.00,316.00 162.00,319.00 166.00,319.00 167.00,320.00 171.00,320.00 172.00,321.00 176.00,321.00 182.00,323.00 187.00,323.00 188.00,324.00 193.00,324.00 194.00,325.00 208.00,326.00 209.00,327.00 235.00,328.00 236.00,329.00 261.00,329.00 262.00,328.00 275.00,328.00 276.00,327.00 286.00,327.00 287.00,326.00 300.00,325.00 306.00,323.00 311.00,323.00 312.00,322.00 326.00,320.00 327.00,319.00 338.00,317.00 342.00,315.00 345.00,315.00 352.00,312.00 355.00,312.00 364.00,309.00 367.00,307.00 369.00,307.00 372.00,305.00 374.00,305.00 377.00,303.00 379.00,303.00 386.00,299.00 388.00,299.00 405.00,290.00 424.00,278.00 439.00,266.00 456.00,249.00 469.00,230.00 475.00,218.00 481.00,200.00 482.00,192.00 483.00,191.00 483.00,185.00 484.00,184.00 484.00,173.00 485.00,172.00 484.00,170.00 483.00,170.00 462.00,184.00 439.00,195.00 437.00,195.00 426.00,200.00 402.00,208.00 399.00,208.00 381.00,214.00 378.00,214.00 377.00,215.00 374.00,215.00 365.00,218.00 356.00,219.00 351.00,221.00 346.00,221.00 345.00,222.00 336.00,223.00 335.00,224.00 329.00,224.00 328.00,225.00 316.00,226.00 315.00,227.00 308.00,227.00 307.00,228.00 287.00,229.00 286.00,230.00 273.00,230.00 272.00,231.00 219.00,231.00 218.00,230.00 194.00,229.00 193.00,228.00 185.00,228.00 184.00,227.00 177.00,227.00 176.00,226.00 156.00,224.00 155.00,223.00 151.00,223.00 150.00,222.00 146.00,222.00 145.00,221.00 141.00,221.00 140.00,220.00 136.00,220.00 135.00,219.00 131.00,219.00 126.00,217.00 122.00,217.00 121.00,216.00 110.00,214.00 106.00,212.00 92.00,209.00 65.00,200.00 28.00,184.00 26.00,182.00 14.00,176.00 6.00,170.00 4.00,170.00 Z"></path>
+    <path d="M 94.00,187.00 94.00,190.00 97.00,192.00 107.00,194.00 111.00,196.00 114.00,196.00 126.00,200.00 130.00,200.00 135.00,202.00 139.00,202.00 140.00,203.00 144.00,203.00 150.00,205.00 155.00,205.00 161.00,207.00 166.00,207.00 167.00,208.00 188.00,210.00 241.00,104.00 243.00,102.00 245.00,102.00 246.00,104.00 249.00,103.00 255.00,112.00 258.00,120.00 260.00,122.00 303.00,208.00 305.00,210.00 325.00,208.00 326.00,207.00 331.00,207.00 332.00,206.00 348.00,204.00 353.00,202.00 358.00,202.00 367.00,199.00 371.00,199.00 372.00,198.00 379.00,197.00 383.00,195.00 386.00,195.00 398.00,191.00 398.00,188.00 395.00,183.00 395.00,181.00 380.00,152.00 380.00,150.00 353.00,96.00 353.00,94.00 337.00,63.00 337.00,61.00 325.00,38.00 325.00,36.00 322.00,32.00 322.00,30.00 312.00,11.00 310.00,5.00 302.00,0.00 191.00,0.00 186.00,3.00 Z"></path>
+  </g>
+  <g fill="none" stroke="#1C2C5B" stroke-linecap="butt" stroke-linejoin="round">
+    <path stroke-width="80" d="M 584,393 L 584,260 A 110,110 0 0 1 722.5,153.8"></path>
+    <path stroke-width="76" d="M 965.9,190 A 104,104 0 1 0 965.9,318"></path>
+    <circle stroke-width="76" cx="1150" cy="254" r="104"></circle>
+    <path stroke-width="80" d="M 1254,115 L 1254,393"></path>
+  </g>
+</svg>`;
 
 /**
  * Dates are the firm's day, not the server's: ARCA serves Florida firms, and in UTC a scan finished on a Florida
@@ -22,35 +84,27 @@ export const longDate = (iso: string) =>
 export const isoDay = (iso: string) => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit',
   timeZone: REPORT_TIME_ZONE }).format(new Date(iso));
 
-export const BASE_STYLE = `
-  @page { size: A4; margin: 12mm 14mm 11mm; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif; color: ${COLORS.marino}; font-size: 9.5pt; line-height: 1.4; }
-  header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid ${COLORS.oro}; padding-bottom: 8px; }
-  .brand { font-size: 20pt; font-weight: 700; letter-spacing: -0.02em; }
-  .kind { font-size: 9pt; text-transform: uppercase; letter-spacing: 0.12em; color: ${COLORS.oroOscuro}; font-weight: 700; }
-  h1 { font-size: 16pt; margin: 12px 0 2px; letter-spacing: -0.01em; }
+// The assessment report's style (Layer 2, not redesigned yet): its own layout on the shared brand base.
+export const BASE_STYLE = `${BRAND_STYLE}
+  body { font-size: 9.5pt; line-height: 1.4; }
+  header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1.1pt solid ${COLORS.oro}; padding-bottom: 2mm; }
+  header .logo { width: 21mm; height: auto; display: block; }
+  .kind { font-family: var(--display); font-size: 9pt; text-transform: uppercase; letter-spacing: 0.12em; color: ${COLORS.oroOscuro}; font-weight: 700; }
+  h1 { font-family: var(--display); font-size: 16pt; margin: 12px 0 2px; letter-spacing: -0.01em; }
   .meta { color: rgba(28,44,91,.65); font-size: 9.5pt; }
   .score { display: flex; gap: 22px; align-items: center; margin: 12px 0 4px; padding: 12px 18px; background: ${COLORS.bruma}; border-radius: 14px; }
-  .total { font-size: 34pt; font-weight: 700; line-height: 1; }
-  .total small { font-size: 12pt; font-weight: 400; color: rgba(28,44,91,.6); }
-  .tier { font-size: 12pt; font-weight: 700; letter-spacing: 0.06em; }
+  .total { font-family: var(--display); font-size: 34pt; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .total small { font-family: var(--body); font-size: 12pt; font-weight: 400; color: rgba(28,44,91,.6); }
+  .tier { font-family: var(--display); font-size: 12pt; font-weight: 700; letter-spacing: 0.06em; }
   .tier-line { color: rgba(28,44,91,.75); }
-  .notes { margin: 10px 0 0; padding: 0; list-style: none; }
-  .notes li { font-size: 9pt; padding: 5px 10px; border-left: 3px solid ${COLORS.oroOscuro}; background: rgba(212,161,42,.08); margin-top: 5px; }
-  h2 { font-size: 9.5pt; text-transform: uppercase; letter-spacing: 0.1em; margin: 14px 0 6px; color: rgba(28,44,91,.8); }
+  h2 { font-family: var(--display); font-size: 9.5pt; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; margin: 14px 0 6px; color: rgba(28,44,91,.8); }
   .category { display: grid; grid-template-columns: 190px 1fr 58px; gap: 12px; align-items: center; margin: 5px 0; }
   .bar { height: 8px; background: ${COLORS.bruma}; border-radius: 99px; overflow: hidden; }
   .bar span { display: block; height: 100%; background: ${COLORS.cielo}; }
   .points { text-align: right; font-variant-numeric: tabular-nums; }
-  .partial { font-size: 8.5pt; color: rgba(28,44,91,.55); }
-  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
   ul { list-style: none; margin: 0; padding: 0; }
   li { display: flex; gap: 8px; margin: 3px 0; break-inside: avoid; }
-  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; }
   small { display: block; font-size: 8pt; color: rgba(28,44,91,.55); }
-  em { font-style: normal; font-size: 8pt; color: rgba(28,44,91,.5); white-space: nowrap; }
   .none { color: rgba(28,44,91,.55); }
-  .sources li { display: block; margin: 3px 0; }
   footer { margin-top: 14px; padding-top: 8px; border-top: 1px solid ${COLORS.bruma}; font-size: 8.5pt; color: rgba(28,44,91,.6); }
 `;

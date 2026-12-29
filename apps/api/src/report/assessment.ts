@@ -2,7 +2,7 @@ import type { AnswerValue, AssessmentResult, LegacyAssessmentResult, RenderedQue
 import { underwriting, visibleQuestions, type AgentPlan, type QuestionBank } from '@arca/questions';
 import { LAYER1_UNAVAILABLE, numberLabel } from '@arca/scoring';
 import { isUnderwriting, type AssessmentPlan, type AssessmentRecord } from '../assessment/repository.js';
-import { BASE_STYLE, COLORS, escape, isoDay, longDate } from './layout.js';
+import { BASE_STYLE, COLORS, LOGO_SVG, escape, isoDay, longDate } from './layout.js';
 
 // The Assessment Report: what /assessment/results shows, plus the answers behind it. It is built from the stored
 // record alone (the frozen bank, the questions exactly as they were rendered, the answers and the result), so it
@@ -77,7 +77,7 @@ export function renderAssessmentHtml(record: CompletedAssessment) {
   .answer { padding: 6px 0; border-top: 1px solid ${COLORS.bruma}; }
 </style></head>
 <body>
-  <header><span class="brand">Arca</span><span class="kind">Assessment Report</span></header>
+  <header>${LOGO_SVG}<span class="kind">Assessment Report</span></header>
   <h1>${escape(firm)}</h1>
   <div class="meta">${firmName ? `${escape(layer1.domain)}<br>` : ''}Assessment completed ${escape(completed)}</div>
   <p class="disclosure"><strong>Demo assessment.</strong> ${escape(DEMO_DISCLOSURE)}</p>
@@ -154,7 +154,7 @@ function renderUnderwritingHtml(record: CompletedAssessment, result: Underwritin
   .answer { padding: 6px 0; border-top: 1px solid ${COLORS.bruma}; }
 </style></head>
 <body>
-  <header><span class="brand">Arca</span><span class="kind">Assessment Report</span></header>
+  <header>${LOGO_SVG}<span class="kind">Assessment Report</span></header>
   <h1>${escape(firm)}</h1>
   <div class="meta">${firmName ? `${escape(layer1.domain)}<br>` : ''}Assessment completed ${escape(longDate(result.completedAt))}</div>
 

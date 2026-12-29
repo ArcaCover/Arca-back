@@ -89,6 +89,11 @@ describe('GET /assessment/:assessmentId/report.pdf', () => {
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(PDF);
     expect(s.renderReport).toHaveBeenCalledTimes(1);
     expect(s.renderReport.mock.calls[0]![0]).toContain('<h1>Smith Law</h1>');
+    // The shared brand base: the logo inline and the fonts as data URLs, nothing fetched (layout.ts).
+    const html = s.renderReport.mock.calls[0]![0];
+    expect(html).toContain('<header><svg class="logo"');
+    expect(html).toMatch(/@font-face\{font-family:'Space Grotesk'[^}]*data:font\/woff2;base64,/);
+    expect(html).not.toMatch(/<link|<img|<script|@import|url\((?!data:)/i);
   });
 
   it('refuses a missing, malformed or wrong-email token', async () => {
