@@ -1,10 +1,11 @@
-# Estado — 2026-12-14
+# Estado — 2026-12-29
 
 Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE.md`, no aquí.
 
 ## Dónde está el trabajo
 
-- Rama `claude/epic-goldberg-0uf6dm` (Prompt 30, rediseño del PDF del Quick Scan), sobre `main`. Sin PR todavía.
+- Rama `feat/quick-scan-pdf-redesign` (Prompt 30, rediseño del PDF del Quick Scan; antes `claude/epic-goldberg-0uf6dm`),
+  rebasada sobre `main` el 2026-12-29. PR ArcaCover/Arca-back#60, sin fusionar.
 
 ## Hecho (Prompt 30)
 
@@ -18,7 +19,8 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
   "Sources" lista solo website y Florida Bar (el directorio ya no aparece). El ✓ es SVG (no está en el subconjunto latino).
 - Capa 2 (`assessment.ts`): hereda logo y fuentes; su maquetación no cambió. Revisado en PDF real.
 - Verificado con PDFs reales (`pdffonts`: solo las dos fuentes de marca; cero peticiones). Tests nuevos en
-  `report.test.ts` y `report-fonts.test.ts`. Fallan solo los 33 conocidos de Chromium/`infra/aws`.
+  `report.test.ts` y `report-fonts.test.ts`. En Windows (2026-12-29) fallan solo `infra/aws` y el validador Python.
+- Con el `robust` de mock el PDF pasa a una segunda página casi vacía (cierre y línea legal). Pendiente de decisión.
 
 ## Lo que hace falta de una persona (Prompt 30)
 
