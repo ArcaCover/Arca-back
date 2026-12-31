@@ -73,7 +73,23 @@ trap - EXIT
 
 cd "$root"
 docker compose "${files[@]}" --env-file .env.demo config --quiet
+# The proxy mounts its Caddyfile as a single file, which stays the one it started with after `install` puts another in its place, and
+# its admin API is off, so there is no reload: a changed file needs a new container. What the running proxy reads decides it, never
+# what the last deploy left on disk, so one cut halfway is finished by the next, whether that goes forward or back.
+proxy_is_current() {
+  [ "$(docker compose "${files[@]}" --env-file .env.demo exec -T proxy cat /etc/caddy/Caddyfile 2>/dev/null)" = "$(cat deploy/Caddyfile)" ]
+}
+if ! proxy_is_current; then
+  # Checked before anything running is touched: a proxy that cannot read its file takes the whole site down.
+  docker compose "${files[@]}" --env-file .env.demo run --rm --no-deps -T proxy \
+    caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile </dev/null
+fi
 docker compose "${files[@]}" --env-file .env.demo up --detach --remove-orphans --wait --wait-timeout 180
+if ! proxy_is_current; then
+  # After the API is healthy. The certificates are in a volume, so the site is away for a moment only.
+  docker compose "${files[@]}" --env-file .env.demo up --detach --no-deps --force-recreate --wait --wait-timeout 60 proxy
+  echo "Proxy recreated: its Caddyfile changed"
+fi
 docker compose "${files[@]}" --env-file .env.demo exec -T api node -e \
   "fetch('http://127.0.0.1:8080/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
 

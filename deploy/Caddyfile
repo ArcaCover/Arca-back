@@ -11,6 +11,23 @@
 	}
 }
 
+(api_pilot) {
+	reverse_proxy api-pilot:8080 {
+		health_uri /health
+		health_interval 15s
+		health_timeout 3s
+	}
+}
+
+# A file of an insurance claim (DN-15 §7): 20 MB and the form around it. The API counts the body too, and checks who sends it and
+# what the claim takes before it reads any of it. Only these two routes: everything else keeps 32 KB.
+(claim_upload) {
+	@claim_upload {
+		method POST
+		path /orgs/*/claims/*/documents /admin/claims/*/documents
+	}
+}
+
 {$DEMO_HOSTNAME} {
 	encode zstd gzip
 
@@ -37,6 +54,14 @@
 		import api
 	}
 
+	import claim_upload
+	handle @claim_upload {
+		request_body {
+			max_size 21MB
+		}
+		import api
+	}
+
 	handle {
 		request_body {
 			max_size 32KB
@@ -58,12 +83,18 @@
 		-Server
 	}
 
-	request_body {
-		max_size 32KB
+	import claim_upload
+	handle @claim_upload {
+		request_body {
+			max_size 21MB
+		}
+		import api_pilot
 	}
-	reverse_proxy api-pilot:8080 {
-		health_uri /health
-		health_interval 15s
-		health_timeout 3s
+
+	handle {
+		request_body {
+			max_size 32KB
+		}
+		import api_pilot
 	}
 }
