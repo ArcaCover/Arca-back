@@ -34,7 +34,7 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 
 /** The HTTP status of every way the webapp refuses a request: the services speak only in codes, and this is the one translation. */
 export const FAILURE_STATUS = { invalid_request: 400, unauthorized: 401, payment_required: 402, forbidden: 403, not_found: 404,
-  conflict: 409, gone: 410, too_large: 413, unsupported_type: 415, unprocessable: 422, rate_limited: 429, billing_unavailable: 502, auth_unavailable: 503 } as const satisfies Record<FailureCode, number>;
+  conflict: 409, gone: 410, too_large: 413, unsupported_type: 415, unprocessable: 422, rate_limited: 429, billing_unavailable: 502, auth_unavailable: 503, unavailable: 503 } as const satisfies Record<FailureCode, number>;
 
 // A page of the audit log (DN-11 §4.3, §4.5): `before` is the seq the previous page ended on; a limit out of range is a 400.
 const auditPage = (max: number, fallback: number) => z.object({

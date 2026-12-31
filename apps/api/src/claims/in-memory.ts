@@ -282,11 +282,15 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
       self_approved: decision?.self_approved ?? null });
   }
   private store(claimId: string, messages: ClaimMessages, at: string) {
-    const told = new Set([...this.noticeRows.values(), ...this.emails.values()].map(row => row.dedupe_key));
-    for (const notice of messages.notices) if (!told.has(notice.dedupe_key)) {
+    // A set of one kind each, as each table has its own key; two messages of one change count too.
+    const news = <T extends { dedupe_key: string }>(stored: Iterable<{ dedupe_key: string }>, given: T[]) => {
+      const told = new Set([...stored].map(row => row.dedupe_key));
+      return given.filter(row => !told.has(row.dedupe_key) && told.add(row.dedupe_key));
+    };
+    for (const notice of news(this.noticeRows.values(), messages.notices)) {
       this.noticeRows.set(notice.id, { ...notice, claim_id: claimId, created_at: at, read_at: null });
     }
-    for (const email of messages.emails) if (!told.has(email.dedupe_key)) {
+    for (const email of news(this.emails.values(), messages.emails)) {
       this.emails.set(email.id, { ...email, claim_id: claimId, created_at: at, attempts: 0, next_attempt_at: at, sent_at: null, failed_at: null });
     }
   }

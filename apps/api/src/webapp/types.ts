@@ -143,7 +143,7 @@ export const MAX_CUSTOM_ACTIONS = 100;
  * invitation per email and organization. The service revokes the old one before inviting again, so it only shows up in a race.
  */
 export type WebappConflictReason = 'scan_claimed' | 'last_owner' | 'already_member' | 'already_invited' | 'deletion_pending'
-  | 'action_limit' | 'already_reviewed' | 'invitation_closed' | 'sole_owner';
+  | 'action_limit' | 'already_reviewed' | 'invitation_closed' | 'sole_owner' | 'open_claim';
 /** A rule of the data model that the write would break. The routes turn it into a 409. */
 export class WebappConflict extends Error {
   constructor(readonly reason: WebappConflictReason) {
