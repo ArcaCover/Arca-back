@@ -253,7 +253,8 @@ claims in memory.
 
 The order, once the front that knows claims is live:
 
-1. The migration, from a workstation: `npm run db:push`.
+1. The migration, from a workstation: `npm run db:push`. That is version 2 of the Supabase CLI. Version 3 works on the local
+   database unless told otherwise: `npx supabase db push --remote`, first with `--dry-run`. Either way, read the target it prints.
 2. The back with `CLAIMS_ENABLED=false`. An older image does not have these commands.
 3. The bucket, first without `--apply`, which only says what it would do:
 

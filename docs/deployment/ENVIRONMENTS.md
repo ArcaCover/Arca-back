@@ -130,7 +130,7 @@ Las lee `apps/api/src/config/env.ts` (DN-15). Con los siniestros apagados sus ru
 
 | Variable | Producción (`deploy/production.env`) | Pilot (`deploy/pilot/pilot.env`) | Mock y live-debug local, con la webapp simulada |
 |---|---|---|---|
-| `CLAIMS_ENABLED` | `false` hasta que estén el front, la migración y el bucket; después, `true` | `true` | sin definir: encendidos |
+| `CLAIMS_ENABLED` | `true` desde el 2026-12-31 | `true` | sin definir: encendidos |
 | `CLAIMS_BUCKET` | sin definir: `claim-documents` | no se usa | no se usa |
 | `CLAIMS_RETENTION_DAYS` | sin definir: no se borra nada. El plazo legal está pendiente (mínimo 365) | sin definir | sin definir |
 | Documentos | bucket **privado** `claim-documents` de Supabase Storage, en "Arca-base" | en memoria | en memoria |

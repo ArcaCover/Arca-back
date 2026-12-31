@@ -5,9 +5,13 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 ## Dónde está el trabajo
 
 - Siniestros (DN-15), rama `feat/claims` en los dos repos. Orden de publicación: DN-15 §11.
-- **En pilot desde el 2026-12-31** (front #75, back #62). **Producción espera a que Jesús lo diga:** front #76 y back #61 abiertas, sin
-  fusionar; falta el tag final `contracts-v0.8.0`, la migración, el bucket y los roles.
-- En pilot los archivos pasan solo hasta 32 KB: usa el Caddy de producción, que sigue sin el cambio de #61.
+- **En pilot desde el 2026-12-31** (front #75, back #62 y #63).
+- **Encendido en producción desde el 2026-12-31** (front #76, back #61, `contracts-v0.8.0`): migración aplicada en "Arca-base", bucket
+  privado `claim-documents` creado y `CLAIMS_ENABLED=true`. La entrada "Claims" la ven todas las organizaciones; reportar, solo las que tienen
+  póliza emitida; hoy es una.
+- Roles `claims_handler` y `claims_lead` para Jesús y Juan José (runbook §10, paso 5).
+- **Falta la prueba completa en producción** (DN-15 §12): necesita a las dos personas con su sesión. Un caso no se borra, así que la
+  prueba se queda con el número 1. También falta la cuenta del underwriter de prueba.
 - PostgREST de pilot se quedó sin conexiones a la base dos veces (PGRST003, 12 y 29 de diciembre): sigue encendido, `/health` dice
   "ok" y la API no arranca en el siguiente despliegue. La causa más probable es un fallo conocido (hasql-pool#60): cierra las
   conexiones ociosas a los 30 s y, si en ese momento entra una petición, pierde una conexión para siempre. Ahora `rest-proxy` suelta
