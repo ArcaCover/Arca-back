@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { InsuredClaimList, InsuredClaimView, MeResponse, PolicyView } from '@arca/contracts';
 import { InMemoryAssessmentRepository } from '../../src/assessment/repository.js';
+import { CLAIMS_CONFIG } from '../../src/claims/config.js';
 import { SimulatedClaims } from '../../src/claims/debug.js';
 import { seedClaimsFirm } from '../../src/debug/claims-firm.js';
 import { MockAppAuth } from '../../src/webapp/auth.js';
@@ -27,6 +28,20 @@ describe('the demo of insurance claims (DN-15 §10)', () => {
     const demo = await seed();
     expect(demo.users).toHaveLength(5);
     expect((await call('GET', `/orgs/${demo.organization.id}/policies`, await login('owner'))).body).toEqual([]);
+  });
+
+  it('forgets the drafts of the day on a reset', async () => {
+    const { call, login, seed } = await mockApi();
+    const open = async () => {
+      const { organization } = await seed(), owner = await login('owner');
+      const answers = [];
+      for (let n = 0; n <= CLAIMS_CONFIG.draftsPerDay; n++) answers.push((await call('POST', `/orgs/${organization.id}/claims`, owner)).status);
+      return answers;
+    };
+    const day = [...Array<number>(CLAIMS_CONFIG.draftsPerDay).fill(201), 429];
+    expect(await open()).toEqual(day);
+    expect((await call('POST', '/__debug/reset')).status).toBe(200);
+    expect(await open()).toEqual(day);
   });
 
   it('builds live-debug a firm in memory, the same one again after a reset', async () => {

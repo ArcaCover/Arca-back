@@ -20,11 +20,20 @@
 }
 
 # A file of an insurance claim (DN-15 §7): 20 MB and the form around it. The API counts the body too, and checks who sends it and
-# what the claim takes before it reads any of it. Only these two routes: everything else keeps 32 KB.
+# what the claim takes before it reads any of it. Only these two routes.
 (claim_upload) {
 	@claim_upload {
 		method POST
 		path /orgs/*/claims/*/documents /admin/claims/*/documents
+	}
+}
+
+# The long texts of a claim: ARCA's commands and the firm's answers. The largest that the contract takes is some 306 KB in UTF-8
+# (deploy-caddy.test.ts measures it); the other bodies of a claim fit in the 32 KB that everything else keeps.
+(claim_text) {
+	@claim_text {
+		method POST
+		path /orgs/*/claims/*/info /admin/claims/*/commands
 	}
 }
 
@@ -62,6 +71,14 @@
 		import api
 	}
 
+	import claim_text
+	handle @claim_text {
+		request_body {
+			max_size 512KB
+		}
+		import api
+	}
+
 	handle {
 		request_body {
 			max_size 32KB
@@ -87,6 +104,14 @@
 	handle @claim_upload {
 		request_body {
 			max_size 21MB
+		}
+		import api_pilot
+	}
+
+	import claim_text
+	handle @claim_text {
+		request_body {
+			max_size 512KB
 		}
 		import api_pilot
 	}

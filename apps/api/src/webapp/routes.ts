@@ -122,7 +122,7 @@ export function webappRoutes(deps: { services: WebappServices; auth: AppAuth; cl
     return c.json(await services.organizations.listPolicies(org));
   }));
   app.get('/orgs/:id/members', signedIn(async (c, me) => {
-    const { org } = await services.access.authorize(me, param(c, 'id'), 'org.read', { payment: true });
+    const { org } = await services.access.authorize(me, param(c, 'id'), 'org.read', { payment: false });
     return c.json(await services.memberships.listMembers(org.id));
   }));
   app.post('/orgs/:id/invitations', signedIn(async (c, me) => {
@@ -230,10 +230,16 @@ async function noStore(c: Context, next: () => Promise<void>) {
 
 const notConfigured = (c: Context) => c.json({ error: 'not_configured', message: 'The webapp is not configured in this environment' }, 501);
 
+// Postgres keeps neither a NUL nor half of a surrogate pair in jsonb. Taken out before the schema, so a required text made only of
+// them is refused as empty.
+// eslint-disable-next-line no-control-regex -- the NUL is what the pattern takes out.
+const UNSTORABLE = /[\u0000\p{Cs}]/gu;
+const storable = (_key: string, value: unknown) => typeof value === 'string' ? value.replace(UNSTORABLE, '') : value;
+
 async function body<T extends z.ZodTypeAny>(c: Context, schema: T, options: { optional?: boolean } = {}): Promise<z.output<T>> {
   const raw = await c.req.text();
   let value: unknown = null;
-  try { value = options.optional && raw.trim() === '' ? {} : JSON.parse(raw); } catch { /* not JSON: refused below */ }
+  try { value = options.optional && raw.trim() === '' ? {} : JSON.parse(raw, storable); } catch { /* not JSON: refused below */ }
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new WebappFailure('invalid_request', 'The request body is not valid');
   return parsed.data;

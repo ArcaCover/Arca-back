@@ -10,13 +10,17 @@ import { refuse } from './failure.js';
 import { documentName, sniff } from './file-type.js';
 import { isOpen } from './machine.js';
 import type { ClaimsDeps } from './services.js';
-import { ClaimDocumentLimit, ClaimMoveRefused, type ClaimBundle, type ClaimDocumentRecord } from './types.js';
+import { ClaimDocumentLimit, ClaimMoveRefused, documentCap, type ClaimBundle, type ClaimDocumentRecord } from './types.js';
 
-// Per process, like every limit of the webapp (DN-13 §7.4). Each upload holds its file in memory, so few go at once.
+// Per process, like every limit of the webapp (DN-13 §7.4). Each upload holds its file in memory, so few go at once: one for each side
+// of an organization, and never all of them for the firms, so one is always left for ARCA.
 const UPLOADS_AT_ONCE = 3;
+const FIRM_UPLOADS_AT_ONCE = 2;
 const UPLOADS_PER_HOUR = 30;
 const HOUR_MS = 3_600_000;
 const BUSY_RETRY_SECONDS = 10;
+/** Without a byte for this long, an upload ends and leaves its place. */
+const IDLE_MS = 30_000;
 /** What a form weighs beside its file. With the largest file it stays under the 21 MB the proxy lets through (deploy/Caddyfile). */
 export const FORM_OVERHEAD_BYTES = 16 * 1024;
 const PURGED_PER_RUN = 100;
@@ -27,15 +31,17 @@ type Uploader = { type: 'insured' | 'operations'; userId: string };
 const nameOf = (error: unknown) => error instanceof Error ? error.name : 'unknown error';
 const tooLarge = (max: number) => refuse('claim_file_too_large', `A file can be up to ${Math.floor(max / 1024 / 1024)} MB`);
 const badForm = () => fail('invalid_request', 'Send one file, with its purpose, as a form');
+const busy = (message: string) => new WebappFailure('rate_limited', message, BUSY_RETRY_SECONDS);
 const notNow = () => refuse('claim_move_refused', 'This claim does not take this document now');
 
 /** The files of a claim (DN-15 §7). The upload reads the request itself: the size is cut while the body arrives, not after. */
 export class ClaimDocumentsService {
   private readonly limiter: WindowLimiter;
-  private slots = 0;
+  /** Who is sending a file now, by side and organization. */
+  private readonly arriving = new Set<string>();
   constructor(protected readonly deps: ClaimsDeps) { this.limiter = new WindowLimiter(HOUR_MS, deps.clock); }
   /** How many are arriving now. */
-  get uploading() { return this.slots; }
+  get uploading() { return this.arriving.size; }
   /** Forgets the uploads of the last hour. The debug reset uses it; production never calls it. */
   clearLimits(): void { this.limiter.clear(); }
 
@@ -113,11 +119,16 @@ export class ClaimDocumentsService {
     const config = claimsConfig(claim.config_version);
     const max = config.documentMaxBytes;
     if (Number(request.headers.get('content-length')) > max + FORM_OVERHEAD_BYTES) throw tooLarge(max);
-    if (this.slots >= UPLOADS_AT_ONCE) throw new WebappFailure('rate_limited', 'Other files are arriving; try again in a moment', BUSY_RETRY_SECONDS);
-    // The firm and ARCA count apart: neither can leave the other without uploads.
-    const { allowed, retryAfter } = this.limiter.check([[`${by.type}:${claim.org_id}`, UPLOADS_PER_HOUR]]);
+    // The firm and ARCA count apart, at once and in the hour: neither can leave the other without uploads.
+    const sender = `${by.type}:${claim.org_id}`;
+    if (this.arriving.has(sender)) throw busy('Another file is still arriving; try again when it is done');
+    const firms = [...this.arriving].filter(key => key.startsWith('insured:')).length;
+    if (this.arriving.size >= UPLOADS_AT_ONCE || (by.type === 'insured' && firms >= FIRM_UPLOADS_AT_ONCE)) {
+      throw busy('Other files are arriving; try again in a moment');
+    }
+    const { allowed, retryAfter } = this.limiter.check([[sender, UPLOADS_PER_HOUR]]);
     if (!allowed) throw new WebappFailure('rate_limited', 'Too many files in the last hour; try again later', retryAfter);
-    this.slots += 1;
+    this.arriving.add(sender);
     try {
       const { fields, file } = await readForm(request, max);
       if (fields.purpose === 'demand' && noDemand) throw noDemand;
@@ -132,7 +143,7 @@ export class ClaimDocumentsService {
         uploaded_at: new Date(this.deps.clock()).toISOString(), uploaded_by: by.userId, uploaded_by_type: by.type, purged_at: null };
       await this.store(document, bytes, config.documentsMax);
       return { id: document.id, name: document.name, contentType: type, sizeBytes: bytes.length, uploadedAt: document.uploaded_at };
-    } finally { this.slots -= 1; }
+    } finally { this.arriving.delete(sender); }
   }
   /** The file first and its row after, so a row always has its file. Without a row, the file goes. */
   private async store(document: ClaimDocumentRecord, bytes: Uint8Array, limit: number): Promise<void> {
@@ -147,7 +158,8 @@ export class ClaimDocumentsService {
       if (stored) return;
       if (stored === false) await this.discard(document.object_path);
       else console.error(`[claims] file ${document.object_path} may have no document`);
-      if (error instanceof ClaimDocumentLimit) throw refuse('claim_file_limit', `There can be up to ${limit} files here`);
+      if (error instanceof ClaimDocumentLimit) throw refuse('claim_file_limit', `There can be up to ${documentCap(document, limit)} files here`
+        + (document.purpose === 'info' ? ', with a place kept for each document still missing' : ''));
       throw refused ? notNow() : error;
     }
   }
@@ -175,17 +187,25 @@ async function readForm(request: Request, max: number): Promise<{ fields: ClaimD
   const reader = /^multipart\/form-data\b/i.test(type) ? request.body?.getReader() : undefined;
   if (!reader) throw badForm();
   const chunks: Uint8Array[] = [];
-  for (let size = 0; ;) {
-    // A connection that drops has nobody left to answer.
-    const { done, value } = await reader.read().catch(() => { throw badForm(); });
-    if (done) break;
-    size += value.byteLength;
-    if (size > max + FORM_OVERHEAD_BYTES) {
-      void reader.cancel().catch(() => {});
-      throw tooLarge(max);
+  const stop = () => { void reader.cancel().catch(() => {}); };
+  let silent = false;
+  // Cancelling ends the read that waits.
+  const idle = setTimeout(() => { silent = true; stop(); }, IDLE_MS);
+  try {
+    for (let size = 0; ;) {
+      // A connection that drops has nobody left to answer.
+      const { done, value } = await reader.read().catch(() => { throw badForm(); });
+      if (silent) throw fail('invalid_request', 'The file stopped arriving; send it again');
+      if (done) break;
+      idle.refresh();
+      size += value.byteLength;
+      if (size > max + FORM_OVERHEAD_BYTES) {
+        stop();
+        throw tooLarge(max);
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
-  }
+  } finally { clearTimeout(idle); }
   const form = await new Response(Buffer.concat(chunks), { headers: { 'Content-Type': type } }).formData().catch(() => { throw badForm(); });
   const { file, ...rest } = Object.fromEntries(form.entries());
   const fields = ClaimDocumentFields.safeParse(rest);

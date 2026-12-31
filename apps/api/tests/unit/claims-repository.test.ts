@@ -8,8 +8,14 @@ import { describeClaimsRepository, draftOf, sealOf } from '../conformance/claims
 const firmOf = () => ({ orgId: randomUUID(), policyId: randomUUID(), policyNumber: 'ARCA-FL-2026-000001' });
 
 describeClaimsRepository('in memory', async () => {
-  const audit = new InMemoryWebappRepository(DEFAULT_PLANS);
-  return { repository: new InMemoryClaimsRepository(audit), audit, firm: async () => firmOf() };
+  const webapp = new InMemoryWebappRepository(DEFAULT_PLANS);
+  const firm = async () => {
+    const made = firmOf(), owner = randomUUID(), at = '2026-12-03T15:00:00.000Z';
+    await webapp.createOrganization({ id: made.orgId, name: 'Smith & Co', domain: null, billing_status: 'active', deleted_at: null, created_by: owner, created_at: at },
+      { org_id: made.orgId, user_id: owner, role: 'owner', invited_by: null, created_at: at }, null);
+    return made;
+  };
+  return { repository: new InMemoryClaimsRepository(webapp), webapp, firm };
 });
 
 describe('InMemoryClaimsRepository', () => {

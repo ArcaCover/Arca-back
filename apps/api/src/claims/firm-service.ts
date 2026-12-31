@@ -3,9 +3,10 @@ import { can, EMPTY_FNOL, FnolSubmission, type AnswerInfoRequest, type ClaimRevi
   type ConvertCircumstanceRequest, type InsuredClaimAction, type InsuredClaimList, type InsuredClaimView, type Permission, type Role,
   type SaveFnolRequest } from '@arca/contracts';
 import type { PolicyRecord } from '../assessment/repository.js';
+import { WindowLimiter } from '../http/rate-limit.js';
 import type { AppUser } from '../webapp/auth.js';
 import { asUuid, timestampOf } from '../webapp/common.js';
-import { fail } from '../webapp/failure.js';
+import { fail, WebappFailure } from '../webapp/failure.js';
 import type { OrganizationRecord } from '../webapp/types.js';
 import { newYorkDay } from './calendar.js';
 import { CLAIMS_CONFIG } from './config.js';
@@ -16,6 +17,7 @@ import { joinMessages } from './messenger.js';
 import type { ClaimsDeps } from './services.js';
 import { ClaimChanged, ClaimMoveRefused, type ClaimBundle, type ClaimChange, type ClaimMessages, type ClaimRecord } from './types.js';
 
+const DAY_MS = 24 * 3_600_000;
 /** In the firm's words: what the store says of a refused move names internal states. */
 const REFUSED: Readonly<Record<InsuredClaimAction, string>> = {
   edit: 'This claim is no longer a draft', submit: 'This claim is no longer a draft',
@@ -25,7 +27,7 @@ const REFUSED: Readonly<Record<InsuredClaimAction, string>> = {
 };
 /** `fields` are paths of the report, so the form can mark each one. */
 const incomplete = (fields: readonly string[]) => refuse('claim_incomplete', `Missing or not valid: ${[...new Set(fields)].join(', ')}`);
-const hasDemandFile = (bundle: ClaimBundle) => bundle.documents.some(document => document.purpose === 'demand');
+const hasDemandFile = (bundle: ClaimBundle) => bundle.documents.some(document => document.purpose === 'demand' && document.purged_at === null);
 const dayProblems = (today: string, days: Record<string, string | null>) =>
   Object.entries(days).filter(([, day]) => day !== null && day > today).map(([field]) => `${field} (after today)`);
 
@@ -49,7 +51,10 @@ export function newClaim(orgId: string, userId: string, at: string): ClaimRecord
  * for paid access: a firm whose policy just ended still has to be able to report.
  */
 export class FirmClaimsService {
-  constructor(protected readonly deps: ClaimsDeps) {}
+  private readonly limiter: WindowLimiter;
+  constructor(protected readonly deps: ClaimsDeps) { this.limiter = new WindowLimiter(DAY_MS, deps.clock); }
+  /** Forgets the drafts and reports of the last day. The debug reset uses it; production never calls it. */
+  clearLimits(): void { this.limiter.clear(); }
 
   async list(user: AppUser, orgId: string): Promise<InsuredClaimList> {
     const { org, role } = await this.deps.orgAccess.authorize(user, orgId, 'org.read', { payment: false });
@@ -62,6 +67,7 @@ export class FirmClaimsService {
   async create(user: AppUser, orgId: string): Promise<InsuredClaimView> {
     const { org, role } = await this.deps.orgAccess.authorize(user, orgId, 'claims.open', { payment: false });
     await this.requirePolicy(org.id);
+    this.limit(`drafts:${org.id}`, CLAIMS_CONFIG.draftsPerDay);
     const claim = await this.deps.claims.create(newClaim(org.id, user.userId, timestampOf(this.deps.clock)));
     return this.read(user, org.id, role, claim.id);
   }
@@ -84,6 +90,8 @@ export class FirmClaimsService {
         ...dayProblems(newYorkDay(now), { awarenessDate: claim.report.awarenessDate, 'demand.receivedDate': claim.report.demand.receivedDate }),
         ...(claim.report.demand.exists && !hasDemandFile(bundle) ? ['demand.documents'] : [])];
       if (!parsed.success || problems.length) throw incomplete(problems);
+      // Counted only once it can be sent: correcting a report spends nothing.
+      this.limit(`reports:${org.id}`, CLAIMS_CONFIG.reportsPerDay);
       const change = submission(claim, parsed.data, policy, org.name, now);
       const sent: ClaimRecord = { ...claim, ...change.patch };
       const noted = change.moves!.at(-1)!.to === 'circumstance_noted';
@@ -183,6 +191,11 @@ export class FirmClaimsService {
     const profiles = await Promise.all([...senders].map(id => this.deps.profiles.getProfile(id)));
     const emails = new Map(profiles.flatMap(profile => profile?.email ? [[profile.user_id, profile.email] as const] : []));
     return claimView(bundle, { role, userId: user.userId }, newYorkDay(this.deps.clock()), emails);
+  }
+
+  private limit(key: string, max: number): void {
+    const { allowed, retryAfter } = this.limiter.check([[key, max]]);
+    if (!allowed) throw new WebappFailure('rate_limited', 'Too many claims in the last day; try again later', retryAfter);
   }
 
   /** Policies that cannot be read are never "no policy": the firm is told to try again, not that it cannot report. */

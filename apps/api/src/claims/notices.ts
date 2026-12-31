@@ -6,7 +6,7 @@ import type { ClaimsDeps } from './services.js';
 /** The unread count covers the older ones. */
 const LISTED = 50;
 
-/** The bell (DN-15 §8): a person's own notices, whichever side they are on. */
+/** The bell (DN-15 §8): a person's own notices, whichever side they are on, as long as they may see them; the store leaves out the rest. */
 export class NoticesService {
   constructor(protected readonly deps: ClaimsDeps) {}
   async list(user: AppUser): Promise<ClaimNoticeList> {

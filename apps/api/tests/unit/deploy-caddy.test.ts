@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CLAIM_FILE_MAX_BYTES } from '@arca/contracts';
+import { AnswerInfoRequest, CLAIM_AI_SYSTEMS_MAX, CLAIM_DEADLINES_MAX, CLAIM_FILE_MAX_BYTES, CLAIM_INFO_ITEMS_MAX, ClaimReviewRequest,
+  ConvertCircumstanceRequest, OpsClaimCommandRequest, SaveFnolRequest } from '@arca/contracts';
 import { FORM_OVERHEAD_BYTES } from '../../src/claims/documents.js';
 import { claimsHarness } from '../fixtures/claims.js';
 
 // deploy/Caddyfile (DN-13 §9.2, T17). Stripe's webhook gets its own body limit of 1 MB, so a large event is never a 413 that Stripe
-// retries for days, and the files of a claim get 21 MB (DN-15 §7); every other request keeps 32 KB. No Caddy binary runs here
+// retries for days, the files of a claim get 21 MB and its long texts 512 KB (DN-15 §7); every other request keeps 32 KB. No Caddy
+// binary runs here
 // (`caddy validate` needs the image; deploy/activate.sh runs it on the host), so the test reads the structure: which block holds
 // which directive.
 const read = (path: string) => readFileSync(new URL(`../../../../${path}`, import.meta.url), 'utf8');
@@ -63,38 +65,72 @@ describe('deploy/Caddyfile', () => {
     expect(maxSize(rest)).toBe('max_size 32KB');
     expect(flat(rest!, snippets).some(line => line.startsWith('reverse_proxy api:8080'))).toBe(true);
     expect(child(site, 'request_body')).toBeUndefined();
-    expect(site.children.filter(block => block.head.startsWith('handle')).map(block => block.head)).toEqual(['handle /billing/webhook', 'handle @claim_upload', 'handle']);
+    expect(site.children.filter(block => block.head.startsWith('handle')).map(block => block.head)).toEqual(
+      ['handle /billing/webhook', 'handle @claim_upload', 'handle @claim_text', 'handle']);
   });
 
-  it('gives the files of a claim 21 MB in production and in pilot, each to its own API', () => {
+  it('gives the files of a claim 21 MB and its texts 512 KB, in production and in pilot, each to its own API', () => {
     for (const [block, api] of [[site, 'reverse_proxy api:8080'], [pilot, 'reverse_proxy api-pilot:8080']] as const) {
       expect(block.lines).toContain('import claim_upload');
       expect(maxSize(child(block, 'handle @claim_upload'))).toBe('max_size 21MB');
+      expect(block.lines).toContain('import claim_text');
+      expect(maxSize(child(block, 'handle @claim_text'))).toBe('max_size 512KB');
       expect(maxSize(child(block, 'handle'))).toBe('max_size 32KB');
       expect(child(block, 'request_body')).toBeUndefined();
-      for (const handle of ['handle @claim_upload', 'handle']) {
+      for (const handle of ['handle @claim_upload', 'handle @claim_text', 'handle']) {
         const lines = flat(child(block, handle)!, snippets);
         expect(lines.filter(line => line.startsWith('reverse_proxy')), `${block.head} ${handle}`).toEqual([api]);
         expect(lines).toContain('health_uri /health');
       }
     }
-    expect(pilot.children.filter(block => block.head.startsWith('handle')).map(block => block.head)).toEqual(['handle @claim_upload', 'handle']);
+    expect(pilot.children.filter(block => block.head.startsWith('handle')).map(block => block.head)).toEqual(
+      ['handle @claim_upload', 'handle @claim_text', 'handle']);
     // Caddy counts an MB as a million bytes. The API has to be the one that refuses a file a little too large, in its own words.
     expect(21_000_000).toBeGreaterThan(CLAIM_FILE_MAX_BYTES + FORM_OVERHEAD_BYTES);
   });
 
   it('and to no other request', () => {
-    const matcher = child(snippets.get('claim_upload')!, '@claim_upload')!;
-    expect(matcher.lines).toHaveLength(2);
-    expect(matcher.lines[0]).toBe('method POST');
-    // Caddy's `*` inside a path stops at a slash.
-    const paths = matcher.lines[1]!.replace(/^path /, '').split(' ').map(path => new RegExp(`^${path.replaceAll('*', '[^/]*')}$`));
-    const open = claimsHarness().app.routes.filter(route => route.method === 'POST' && paths.some(path => path.test(route.path.replace(/:\w+/g, 'id'))));
-    expect([...new Set(open.map(route => route.path))]).toEqual(['/orgs/:id/claims/:claimId/documents', '/admin/claims/:claimId/documents']);
+    const { routes } = claimsHarness().app;
+    for (const [name, expected] of [['claim_upload', ['/orgs/:id/claims/:claimId/documents', '/admin/claims/:claimId/documents']],
+      ['claim_text', ['/orgs/:id/claims/:claimId/info', '/admin/claims/:claimId/commands']]] as const) {
+      const matcher = child(snippets.get(name)!, `@${name}`)!;
+      expect(matcher.lines).toHaveLength(2);
+      expect(matcher.lines[0]).toBe('method POST');
+      // Caddy's `*` inside a path stops at a slash.
+      const paths = matcher.lines[1]!.replace(/^path /, '').split(' ').map(path => new RegExp(`^${path.replaceAll('*', '[^/]*')}$`));
+      const open = routes.filter(route => route.method === 'POST' && paths.some(path => path.test(route.path.replace(/:\w+/g, 'id'))));
+      expect([...new Set(open.map(route => route.path))]).toEqual(expected);
+    }
+  });
+
+  it('lets through the largest body the contract takes on each claims route', () => {
+    // Three bytes is the most a UTF-16 unit takes in UTF-8, and the contract counts units. Caddy counts a KB as a thousand bytes.
+    const long = (units: number) => '€'.repeat(units), id = '6a6f0d5e-3c1b-4f0e-9d53-0a4f4f1f7c11', day = '2027-01-15', revision = 999_999_999;
+    const bytes = (schema: { parse: (value: unknown) => unknown }, value: unknown) => Buffer.byteLength(JSON.stringify(schema.parse(value)));
+    const deadlines = Array(CLAIM_DEADLINES_MAX).fill({ kind: 'regulator', date: day }), demand = { kind: 'regulator_notice', receivedDate: day };
+    const draft = bytes(SaveFnolRequest, { revision, report: { awarenessDate: day, demand: { exists: false, ...demand }, incidentCategory: 'regulator_sanction',
+      shortDescription: long(600), aiSystems: Array(CLAIM_AI_SYSTEMS_MAX).fill({ vendor: long(120), tool: long(120), version: long(60) }),
+      contact: { name: long(120), email: long(320), phone: long(20) }, deadlines } });
+    const others = [draft, bytes(ConvertCircumstanceRequest, { revision, demand, deadlines }), bytes(ClaimReviewRequest, { revision, reason: long(2000) })];
+    for (const size of others) expect(size).toBeLessThan(32_000);
+
+    const answers = Array.from({ length: CLAIM_INFO_ITEMS_MAX }, (_, n) => ({ itemId: `${id.slice(0, -2)}${10 + n}`, answer: long(5000) }));
+    const command = (value: unknown) => bytes(OpsClaimCommandRequest, { revision, command: value });
+    const large = [bytes(AnswerInfoRequest, { revision, requestId: id, answers }),
+      command({ type: 'save_narrative', narrative: { incidentDescription: long(20000), aiOutputDescription: long(20000), aiHowUsed: long(20000),
+        harmDescription: long(20000), affectedMatterRef: long(2000) } }),
+      command({ type: 'save_investigation', forensicVendor: long(200), causation: { system: long(2000), input: long(20000), output: long(20000),
+        howUsed: long(20000), reviewProcess: long(20000), linkToHarm: long(20000) } }),
+      command({ type: 'save_response', arcaControlsDefense: false, counselAssigned: long(200),
+        approvedCosts: Array(200).fill({ description: long(300), amountCents: 1_000_000_000_00 }) })];
+    for (const size of large) {
+      expect(size).toBeGreaterThan(32_000);
+      expect(size).toBeLessThan(512_000);
+    }
   });
 
   it('keeps the health checks of the proxy, the security headers and the password on the documentation', () => {
-    for (const handle of ['handle /billing/webhook', 'handle @claim_upload', 'handle']) {
+    for (const handle of ['handle /billing/webhook', 'handle @claim_upload', 'handle @claim_text', 'handle']) {
       const lines = flat(child(site, handle)!, snippets);
       expect(lines, handle).toEqual(expect.arrayContaining(['health_uri /health', 'health_interval 15s', 'health_timeout 3s']));
     }

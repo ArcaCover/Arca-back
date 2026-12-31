@@ -153,7 +153,7 @@ const OFFERED: Record<string, string> = {
   proposed: `record_demand set_reserve | assign approve_decision return_decision`,
   accepted: `record_demand set_reserve start_response | assign`,
   partial: `record_demand set_reserve start_response | assign`,
-  denied: `record_demand set_reserve | assign`,
+  denied: `record_demand set_reserve | assign reopen`,
   response: `request_info record_demand set_reserve save_response agree_settlement | assign`,
   'response, asking': `close_info_request record_demand set_reserve save_response agree_settlement | assign`,
   settled: `record_demand set_reserve compute_payable | assign revise_settlement`,
@@ -340,7 +340,6 @@ describe('information from the firm', () => {
   it('stops the coverage target, which goes on where it was, and shows only the running clocks', async () => {
     const s = await setup();
     const id = await s.stage('triage');
-    const due = (await s.claimOf(id)).coverage_due_at!;
     // Due after the coverage target, which is stopped and so is not the next thing.
     const asked = (await s.ask(id, '2027-01-29'))!;
     expect(asked.clocks.find(clock => clock.clock === 'coverage_position')).toMatchObject({ paused: true, overdue: false });
@@ -349,8 +348,9 @@ describe('information from the firm', () => {
     s.advance(20 * 86_400_000);
     expect(await next()).toMatchObject({ clock: 'insured_response', overdue: true });
     const back = (await s.run(id, s.handler, { type: 'close_info_request', note: 'They called' }))!;
+    // Asked on the day it was sent, so its five business days were all left.
     expect(back.clocks.find(clock => clock.clock === 'coverage_position')).toEqual({ clock: 'coverage_position', paused: false, overdue: false,
-      dueAt: new Date(Date.parse(due) + 20 * 86_400_000).toISOString() });
+      dueAt: '2027-02-11T22:00:00.000Z' });
     expect(back.infoRequests[0]).toMatchObject({ status: 'closed', items: [{ answer: null }, { documents: [] }] });
   });
 });
@@ -455,6 +455,29 @@ describe('the rest of the work', () => {
     expect(after.events.find(event => event.kind === 'resolved')).toMatchObject({ text: 'Settled on paper' });
     expect((await s.claims.ops.log(s.lead.user, id)).transitions.slice(-2).map(move => [move.to, move.actorType])).toEqual([['reopened', 'operations'], ['triage', 'system']]);
     expect((await s.repository.notices(s.handler.user.userId, 1)).notices[0]!.kind).toBe('claim_queued');
+  });
+  it('a denial approved by mistake is reopened at once by a lead, with a reason, and no longer closes by itself', async () => {
+    const s = await setup();
+    const id = await s.stage('denied');
+    await expect(s.run(id, s.handler, { type: 'reopen', note: 'Wrong policy read' })).rejects.toMatchObject({ claimCode: 'claim_move_refused' });
+    const after = (await s.run(id, s.lead, { type: 'reopen', note: 'Wrong policy read' }))!;
+    expect(after).toMatchObject({ state: 'triage', label: 'Under review', closesOn: null, closedAt: null });
+    expect(after.clocks.map(clock => clock.clock)).toContain('coverage_position');
+    const { transitions } = await s.claims.ops.log(s.lead.user, id);
+    expect(transitions.slice(-2).map(move => [move.from, move.to, move.note])).toEqual([['denied', 'reopened', 'Wrong policy read'], ['reopened', 'triage', null]]);
+  });
+  it('a claim of a deleted organization is not reopened, nor offered, and nobody at the firm is told anything', async () => {
+    const s = await setup();
+    const id = await s.stage('closed'), offered = async () => (await s.claims.ops.detail(s.lead.user, id)).commands;
+    expect(await offered()).toContain('reopen');
+    await s.webapp.markOrganizationDeleted(s.home.orgId, s.at());
+    const before = await s.repository.bundle(id);
+    await expect(s.run(id, s.lead, { type: 'reopen', note: 'New evidence' })).rejects.toMatchObject({ claimCode: 'claim_move_refused',
+      message: expect.stringContaining('organization was deleted') });
+    expect(await s.repository.bundle(id)).toEqual(before);
+    expect(await offered()).not.toContain('reopen');
+    // What is left of the case can still be written down.
+    expect((await s.run(id, s.lead, { type: 'add_note', text }))!.state).toBe('closed');
   });
   it('a claim turned into an urgent circumstance tells the firm and the leads, and has no clocks', async () => {
     const s = await setup();

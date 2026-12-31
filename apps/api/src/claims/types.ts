@@ -106,6 +106,12 @@ export type ClaimChange = {
   messages?: ClaimMessages;
 };
 
+/** ARCA's own files of a demand, which count apart from the firm's: more than any case needs, so only a mistake meets it. */
+export const ARCA_DEMAND_FILES_MAX = 50;
+/** How many documents fit beside this one, where `limit` is what the firm's report, its conversion and each request take. */
+export const documentCap = (document: Pick<ClaimDocumentRecord, 'purpose' | 'uploaded_by_type'>, limit: number) =>
+  document.purpose === 'demand' && document.uploaded_by_type === 'operations' ? ARCA_DEMAND_FILES_MAX : limit;
+
 /** Somebody changed the claim since it was read. */
 export class ClaimChanged extends Error { override readonly name = 'ClaimChanged'; }
 /** The state, the actor's role or a rule of the store does not allow it. */
@@ -135,14 +141,19 @@ export interface ClaimsRepository {
   apply(change: ClaimChange): Promise<ClaimRecord>;
 
   /**
-   * ClaimDocumentLimit past `limit` documents, counted apart for the demand and for each request. ClaimMoveRefused when the claim takes
-   * no such document now: a `demand` one goes in a draft or in any open claim, an `info` one in a `document` item of its open request.
+   * ClaimDocumentLimit past `limit` documents, counted apart for the firm's demand in its report, for the firm's since it was sent and for
+   * each request, where one more file of an item leaves a place for each document still missing; ARCA's own of a demand have their cap
+   * (`documentCap`). ClaimMoveRefused when the claim takes no such document now: a
+   * `demand` one goes in a draft or in any open claim, an `info` one in a `document` item of its open request.
    */
   addDocument(document: ClaimDocumentRecord, limit: number): Promise<ClaimDocumentRecord>;
   /** Only while the claim is a draft. Returns the row it removed, or null when there was none. */
   removeDraftDocument(claimId: string, documentId: string): Promise<ClaimDocumentRecord | null>;
   logDocumentAccess(access: ClaimDocumentAccessRecord): Promise<void>;
-  /** The documents still stored of claims closed or withdrawn before an instant, oldest first. */
+  /**
+   * The documents still stored whose period is over at an instant, oldest first: of claims closed or withdrawn before it whose policy, if
+   * they had one, ended before it too, and of drafts nobody has written or added a file to since.
+   */
   documentsOfClosedBefore(before: string, limit: number): Promise<Array<{ document: ClaimDocumentRecord; claim: ClaimRecord }>>;
   markDocumentPurged(documentId: string, at: string): Promise<void>;
 
@@ -155,9 +166,12 @@ export interface ClaimsRepository {
   leaseEmails(now: string, leaseUntil: string, limit: number): Promise<Array<ClaimEmailRecord & { case_number: string }>>;
   settleEmail(id: string, outcome: { sentAt: string } | { retryAt: string } | { failedAt: string }): Promise<void>;
 
-  /** Newest first, with the count of all the unread. */
+  /**
+   * Newest first, with the count of all the unread. Both leave out what the person may no longer see: a firm's notices once they are out of
+   * it or it is deleted, and ARCA's (`org_id` null) once they neither handle claims nor lead them.
+   */
   notices(userId: string, limit: number): Promise<{ notices: Array<ClaimNoticeRecord & { case_number: string }>; unread: number }>;
-  /** Only the person's own; any other id is ignored. */
+  /** Only the person's own, seen or not; any other id is ignored. */
   readNotices(userId: string, which: { ids: string[] } | { upTo: string }, at: string): Promise<void>;
 
   settings(orgId: string): Promise<{ notify_admins: boolean }>;

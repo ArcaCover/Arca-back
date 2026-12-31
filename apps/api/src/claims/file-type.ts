@@ -13,8 +13,9 @@ export function sniff(bytes: Uint8Array): ClaimFileType | null {
   if (starts(START.png)) return 'image/png';
   if (!starts(START.zip)) return null;
   const names = zipNames(file);
-  // A document with macros is another type (DOCM), and Word opens none under this one.
-  return names.includes('word/document.xml') && !names.includes('word/vbaProject.bin') ? DOCX : null;
+  // The format fixes no name for the main part, and Word on the web numbers it. A document with macros is another type (DOCM), and Word
+  // opens none under this one.
+  return names.some(name => /^word\/document\d*\.xml$/.test(name)) && !names.some(name => /^word\/vbaProject\d*\.bin$/i.test(name)) ? DOCX : null;
 }
 
 /** The names in the directory at the end of a ZIP; none when it has no whole one. Every offset comes from the sender, so each is checked. */

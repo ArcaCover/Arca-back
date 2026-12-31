@@ -13,7 +13,7 @@ handler: circumstance_noted>submitted circumstance_noted>triage* triage>circumst
   coverage_review>investigation coverage_review>decision_pending investigation>decision_pending accepted>response_active
   partial>response_active response_active>settlement_agreed settlement_agreed>payment_pending payment_pending>resolved
 lead: decision_pending>accepted decision_pending>partial decision_pending>denied decision_pending>coverage_review*
-  settlement_agreed>response_active* payment_pending>response_active* closed>reopened* resolved>reopened*`;
+  settlement_agreed>response_active* payment_pending>response_active* closed>reopened* resolved>reopened* denied>reopened*`;
 const expected = EXPECTED.trim().split(/\n(?=\w+:)/).flatMap(group => {
   const [who, moves] = group.split(':');
   return moves!.trim().split(/\s+/).map(move => `${who} ${move}`);

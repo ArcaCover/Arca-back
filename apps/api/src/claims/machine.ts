@@ -39,7 +39,7 @@ export const CLAIM_MOVES: readonly ClaimMove[] = Object.freeze([
   lead('settlement_agreed', 'response_active', true), lead('payment_pending', 'response_active', true),
   // The end, the firm's review of a denial (N6) and reopening (row 19, N9).
   system('denied', 'closed'), system('resolved', 'closed'), insured('denied', 'triage'),
-  lead('closed', 'reopened', true), lead('resolved', 'reopened', true), system('reopened', 'triage'),
+  lead('closed', 'reopened', true), lead('resolved', 'reopened', true), lead('denied', 'reopened', true), system('reopened', 'triage'),
   ...WITHDRAWABLE.map(from => insured(from, 'withdrawn')),
 ]);
 

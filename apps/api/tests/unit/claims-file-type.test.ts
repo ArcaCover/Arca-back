@@ -33,6 +33,12 @@ describe('sniff', () => {
     expect(sniff(zip(['[Content_Types].xml', '_rels/.rels', 'word/document.xml']))).toBe(DOCX);
     expect(sniff(zip(['word/document.xml'], 'a comment after the directory'))).toBe(DOCX);
   });
+  it('knows a Word document whose main part has a number, as Word on the web writes it', () => {
+    expect(sniff(zip(['[Content_Types].xml', '_rels/.rels', 'word/document2.xml']))).toBe(DOCX);
+    for (const name of ['word/document2.xml.txt', 'word/documents.xml', 'word/embeddings/document2.xml', 'evil/word/document2.xml']) {
+      expect(sniff(zip([name])), name).toBeNull();
+    }
+  });
   it('refuses a program, a web page, plain text and an empty file', () => {
     for (const bytes of [text('MZ\x90\0'), text('<html><script>'), text('hello'), text(' %PDF-1.7'), new Uint8Array(), new Uint8Array([0xff, 0xd8])]) {
       expect(sniff(bytes)).toBeNull();
@@ -44,7 +50,9 @@ describe('sniff', () => {
     // Only the directory counts: the name inside a comment or another file's name is not the file.
     expect(sniff(zip(['a.txt'], 'word/document.xml'))).toBeNull();
     expect(sniff(zip(['evil/word/document.xml']))).toBeNull();
-    expect(sniff(zip(['word/document.xml', 'word/vbaProject.bin']))).toBeNull();
+    for (const main of ['word/document.xml', 'word/document2.xml']) for (const macros of ['word/vbaProject.bin', 'word/vbaProject2.bin']) {
+      expect(sniff(zip([main, macros])), `${main} ${macros}`).toBeNull();
+    }
   });
   it('reads a ZIP cut anywhere, or with a directory that lies, without failing', () => {
     const whole = zip(['word/document.xml']);

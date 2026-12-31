@@ -1,6 +1,6 @@
 import { CLAIM_DEADLINE_KINDS, CLAIM_DEADLINES_MAX, isCircumstance, type ClaimState, type FnolSubmission } from '@arca/contracts';
 import type { PolicyRecord } from '../assessment/repository.js';
-import { addBusinessDays, addDays, daysBetween, newYorkDay, newYorkInstant } from './calendar.js';
+import { addBusinessDays, addDays, businessDaysBetween, daysBetween, isBusinessDay, newYorkDay, newYorkInstant } from './calendar.js';
 import { claimsConfig } from './config.js';
 import { refuse } from './failure.js';
 import type { ClaimChange, ClaimPatch, ClaimRecord } from './types.js';
@@ -26,6 +26,20 @@ function startedClocks(claim: ClaimRecord, now: number, urgent: boolean): ClaimP
     coverage_paused_at: null,
   };
 }
+/**
+ * The coverage target once the firm answered: its delay is not ARCA's. A target in clock hours moves by the wait; one in business days
+ * goes on with the days that were left. One already missed when the wait began stays missed.
+ */
+function resumedCoverage(claim: ClaimRecord, due: string, paused: string, now: number): string {
+  const dueAt = Date.parse(due), pausedAt = Date.parse(paused);
+  if (dueAt <= pausedAt) return due;
+  if (claim.urgent) return iso(dueAt + now - pausedAt);
+  const hour = claimsConfig(claim.config_version).businessDayEndsHour, today = newYorkDay(now);
+  const left = businessDaysBetween(newYorkDay(pausedAt), newYorkDay(dueAt));
+  // Stopped on its last day, it ends today if today's business has not ended, or with the next one.
+  const over = !isBusinessDay(today) || now >= newYorkInstant(today, hour);
+  return businessDeadline(now, left || (over ? 1 : 0), hour);
+}
 const STOPPED: ClaimPatch = { human_contact_due_at: null, coverage_due_at: null, coverage_paused_at: null };
 
 /**
@@ -40,9 +54,8 @@ export function movePatch(claim: ClaimRecord, path: readonly ClaimState[], now: 
   for (const to of path) {
     if (from === 'info_requested') {
       out.on_hold_since = null;
-      // The firm's delay is not ARCA's: the target moves by the time spent waiting.
       if (next.coverage_due_at && next.coverage_paused_at) {
-        out.coverage_due_at = iso(Date.parse(next.coverage_due_at) + now - Date.parse(next.coverage_paused_at));
+        out.coverage_due_at = resumedCoverage(next, next.coverage_due_at, next.coverage_paused_at, now);
         out.coverage_paused_at = null;
       }
     }

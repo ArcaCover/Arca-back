@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { EMPTY_FNOL, InsuredClaimView, type FnolDraft, type FnolSubmission } from '@arca/contracts';
 import { addDays } from '../../src/claims/calendar.js';
+import { CLAIMS_CONFIG } from '../../src/claims/config.js';
 import { movePatch, withDemand } from '../../src/claims/lifecycle.js';
 import type { ClaimChange } from '../../src/claims/types.js';
 import { claimsHarness, fullReport, issuedPolicy, type ClaimsHarness, type Firm, type Person } from '../fixtures/claims.js';
@@ -78,6 +79,15 @@ describe('sending the first report', () => {
     await expect(service.submit(firm.owner.user, firm.orgId, draft.id, { revision: draft.revision })).rejects.toEqual(refusal('claim_incomplete', /awarenessDate/));
     const today = await sent(h, firm, firstParty({ awarenessDate: DAY }));
     expect((await h.repository.get(today.id))!.days_since_awareness).toBe(0);
+  });
+  it('asks again for a document whose file was purged from an old draft, without spending a report', async () => {
+    const { h, firm, service } = await setup();
+    const draft = await drafted(h, firm, fullReport());
+    await h.attach(draft.id, firm.owner);
+    await h.repository.markDocumentPurged((await h.repository.bundle(draft.id))!.documents[0]!.id, h.at());
+    for (let n = 0; n <= CLAIMS_CONFIG.reportsPerDay; n++) {
+      await expect(service.submit(firm.owner.user, firm.orgId, draft.id, { revision: draft.revision })).rejects.toEqual(refusal('claim_incomplete', /demand\.documents$/));
+    }
   });
   it('refuses a demand without its document, and takes it with one', async () => {
     const { h, firm, service } = await setup();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addBusinessDays, daysBetween, federalHolidays, isBusinessDay, newYorkInstant } from '../../src/claims/calendar.js';
+import { addBusinessDays, businessDaysBetween, daysBetween, federalHolidays, isBusinessDay, newYorkInstant } from '../../src/claims/calendar.js';
 
 const at = (day: string, hour: number) => new Date(newYorkInstant(day, hour)).toISOString();
 
@@ -16,6 +16,14 @@ describe('the claims calendar', () => {
     expect(addBusinessDays('2026-12-31', 1)).toBe('2027-01-04');
     expect(addBusinessDays('2027-07-02', 5)).toBe('2027-07-12');
     expect(addBusinessDays('2027-01-09', 1)).toBe('2027-01-11');
+  });
+  it('counts the business days left from one day through another, without the first', () => {
+    expect(businessDaysBetween('2027-01-13', '2027-01-15')).toBe(2);
+    // A weekend and a holiday in between; and from a day that is not one of them.
+    expect(businessDaysBetween('2027-01-15', '2027-01-20')).toBe(2);
+    expect(businessDaysBetween('2027-01-16', '2027-01-19')).toBe(1);
+    expect(businessDaysBetween('2027-01-15', '2027-01-15')).toBe(0);
+    expect(businessDaysBetween('2027-01-20', '2027-01-15')).toBe(0);
   });
   it('gives the instant of an hour in New York, in winter, in summer and around the change', () => {
     expect(at('2027-01-15', 9)).toBe('2027-01-15T14:00:00.000Z');

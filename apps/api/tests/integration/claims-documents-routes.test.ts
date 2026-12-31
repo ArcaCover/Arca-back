@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLAIM_FILE_MAX_BYTES, CLAIM_FILES_MAX, ClaimDocumentLink, ClaimDocumentReceipt, EMPTY_FNOL, type ClaimInfoKind } from '@arca/contracts';
 import { CLAIMS_CONFIG } from '../../src/claims/config.js';
 import { movePatch, policyForReport, submission } from '../../src/claims/lifecycle.js';
-import type { ClaimRecord } from '../../src/claims/types.js';
+import { ARCA_DEMAND_FILES_MAX, ClaimDocumentLimit, type ClaimRecord } from '../../src/claims/types.js';
 import { claimsHarness, fullReport, type ClaimsHarness, type Firm, type Person } from '../fixtures/claims.js';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -241,21 +241,67 @@ describe('when storing fails halfway', () => {
 });
 
 describe('the limits of the uploads', () => {
-  it('three at once in all, and a slot comes back however its upload ended', async () => {
+  /** An upload that sent its headers and waits: its body is written by the test. */
+  function stalled(h: ClaimsHarness, path: string, who: Person) {
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const answer = Promise.resolve(h.app.request(new Request(`http://api.example${path}`, { method: 'POST', duplex: 'half',
+      body: new ReadableStream<Uint8Array>({ start: controller => { body = controller; } }),
+      headers: { Authorization: `Bearer ${who.token}`, 'Content-Type': 'multipart/form-data; boundary=x' } } as RequestInit)));
+    return { body, answer };
+  }
+  const arriving = (h: ClaimsHarness, count: number) => vi.waitFor(() => expect(h.claims.documents.uploading).toBe(count));
+
+  it('one at a time for a firm, two for all of them and three in all, so ARCA always has one', async () => {
+    const h = claimsHarness(), lead = await h.staff('lead@arca.example', 'claims_lead');
+    const [first, second, third] = [await h.firm('first'), await h.firm('second'), await h.firm('third')];
+    const [a, b, c] = [await draft(h, first), await draft(h, second), await draft(h, third)];
+    const active = await sent(h, first, false), another = await sent(h, second, false);
+    const send = (path: string, who: Person) => h.app.request(path, { method: 'POST', body: form(), headers: { Authorization: `Bearer ${who.token}` } });
+
+    const one = stalled(h, firmPath(first, a), first.owner);
+    await arriving(h, 1);
+    const same = await send(firmPath(first, await draft(h, first)), first.admin);
+    expect([same.status, await same.json()]).toEqual([429, { error: 'rate_limited', message: 'Another file is still arriving; try again when it is done' }]);
+    expect(Number(same.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect((await send(firmPath(second, b), second.owner)).status).toBe(201);
+
+    const two = stalled(h, firmPath(second, b), second.owner);
+    await arriving(h, 2);
+    expect((await send(firmPath(third, c), third.owner)).status).toBe(429);
+    expect((await send(opsPath(active), lead)).status).toBe(201);
+    const ours = stalled(h, opsPath(active), lead);
+    await arriving(h, 3);
+    for (const claim of [active, another]) expect((await send(opsPath(claim), lead)).status).toBe(429);
+
+    // A slot comes back however its upload ended.
+    one.body.close(); two.body.error(new Error('the connection dropped')); ours.body.close();
+    expect((await Promise.all([one.answer, two.answer, ours.answer])).map(response => response.status)).toEqual([400, 400, 400]);
+    expect(h.claims.documents.uploading).toBe(0);
+    for (const [path, who] of [[firmPath(first, a), first.owner], [firmPath(third, c), third.owner], [opsPath(another), lead]] as const) {
+      expect((await send(path, who)).status).toBe(201);
+    }
+  });
+  it('thirty seconds without a byte end an upload and free its slot, and a slow one goes on', async () => {
     const h = claimsHarness(), firm = await h.firm(), claim = await draft(h, firm);
-    const open: Array<ReadableStreamDefaultController<Uint8Array>> = [];
-    const waiting = Array.from({ length: 3 }, async () => {
-      const body = new ReadableStream<Uint8Array>({ start: controller => { open.push(controller); } });
-      return h.app.request(new Request(`http://api.example${firmPath(firm, claim)}`, { method: 'POST', body, duplex: 'half',
-        headers: { Authorization: `Bearer ${firm.owner.token}`, 'Content-Type': 'multipart/form-data; boundary=x' } } as RequestInit));
-    });
-    await vi.waitFor(() => expect(h.claims.documents.uploading).toBe(3));
-    const fourth = await h.app.request(firmPath(firm, claim), { method: 'POST', body: form(), headers: { Authorization: `Bearer ${firm.owner.token}` } });
-    expect(fourth.status).toBe(429);
-    expect(Number(fourth.headers.get('Retry-After'))).toBeGreaterThan(0);
-    open[0]!.close(); open[1]!.error(new Error('the connection dropped')); open[2]!.close();
-    expect((await Promise.all(waiting)).map(response => response.status)).toEqual([400, 400, 400]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { body, answer } = stalled(h, firmPath(firm, claim), firm.owner);
+      const settle = () => vi.advanceTimersByTimeAsync(0);
+      for (let n = 0; n < 20 && !h.claims.documents.uploading; n++) await new Promise(resolve => setImmediate(resolve));
+      for (let n = 0; n < 3; n++) {
+        await vi.advanceTimersByTimeAsync(29_000);
+        body.enqueue(new Uint8Array([45]));
+        await settle();
+      }
+      expect(h.claims.documents.uploading).toBe(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const response = await answer;
+      expect([response.status, await response.json()]).toEqual([400, { error: 'invalid_request', message: 'The file stopped arriving; send it again' }]);
+      expect(h.claims.documents.uploading).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
     expect((await h.call('POST', firmPath(firm, claim), firm.owner.token, form())).status).toBe(201);
+    await untouched(h, claim, 1);
   });
   it('thirty an hour for an organization, and never those of another or of ARCA', async () => {
     const h = claimsHarness(), firm = await h.firm(), other = await h.firm('other'), lead = await h.staff('lead@arca.example', 'claims_lead');
@@ -285,6 +331,18 @@ describe('uploading as ARCA', () => {
     expect((await h.call('POST', opsPath(await draft(h, firm)), lead.token, form())).status).toBe(404);
     await withdraw(h, firm, taken);
     expect(await h.call('POST', opsPath(claim), lead.token, form())).toMatchObject({ status: 409, body: { error: 'claim_move_refused' } });
+  });
+});
+
+describe('a claim with no room for another file', () => {
+  it('says the number that this sender has', async () => {
+    const h = claimsHarness(), firm = await h.firm(), lead = await h.staff('lead@arca.example', 'claims_lead');
+    const claim = await draft(h, firm), active = await sent(h, firm);
+    for (const [path, who, max] of [[firmPath(firm, claim), firm.owner, CLAIM_FILES_MAX], [opsPath(active), lead, ARCA_DEMAND_FILES_MAX]] as const) {
+      vi.spyOn(h.repository, 'addDocument').mockRejectedValueOnce(new ClaimDocumentLimit());
+      expect(await h.call('POST', path, who.token, form())).toMatchObject({ status: 409,
+        body: { error: 'claim_file_limit', message: `There can be up to ${max} files here` } });
+    }
   });
 });
 
@@ -369,12 +427,15 @@ describe('removing a document', () => {
 
 describe('the end of the retention period', () => {
   const DAY = 24 * HOUR;
-  it('removes the file and keeps the row, only of claims that ended that long ago', async () => {
+  it('removes the file and keeps the row, only of claims that ended that long ago, and their policy too', async () => {
     const h = claimsHarness({ retentionDays: 365 }), firm = await h.firm();
     const open = await sent(h, firm), ended = await withdraw(h, firm, await sent(h, firm));
-    h.advance(365 * DAY);
+    h.advance(365 * DAY + 1);
     expect(await h.claims.documents.purgeExpired(h.clock())).toBe(0);
-    h.advance(1);
+    // The policy ended on 2027-12-03, and 2028 has a day more.
+    h.setNow('2028-12-03T04:59:59.999Z');
+    expect(await h.claims.documents.purgeExpired(h.clock())).toBe(0);
+    h.setNow('2028-12-03T05:00:00.000Z');
     expect(await h.claims.documents.purgeExpired(h.clock())).toBe(1);
     expect((await h.repository.bundle(ended.id))!.documents).toMatchObject([{ name: 'demand.pdf', purged_at: h.at() }]);
     expect((await h.repository.bundle(open.id))!.documents).toMatchObject([{ purged_at: null }]);
@@ -394,7 +455,7 @@ describe('the end of the retention period', () => {
   it('leaves for the next run a file that could not be removed, and goes on with the others', async () => {
     const h = claimsHarness({ retentionDays: 365 }), firm = await h.firm();
     const claims = [await withdraw(h, firm, await sent(h, firm)), await withdraw(h, firm, await sent(h, firm))];
-    h.advance(400 * DAY);
+    h.advance(800 * DAY);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(h.documents, 'remove').mockRejectedValueOnce(new Error('down'));
     expect(await h.claims.documents.purgeExpired(h.clock())).toBe(1);

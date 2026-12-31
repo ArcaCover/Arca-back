@@ -21,6 +21,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:container": "node scripts/container-smoke.mjs",
+    "test:supabase": "node scripts/test-supabase.mjs",
     "db:new": "supabase migration new",
     "db:push": "supabase db push",
     "db:verify": "tsx --conditions=arca-source apps/api/scripts/verify-supabase.ts",

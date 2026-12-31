@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { OpsRole } from '@arca/contracts';
-import type { AuditActor, AuditLog } from '../webapp/types.js';
+import type { AuditActor, AuditLog, MembersRepository, OrganizationsRepository } from '../webapp/types.js';
 import { newYorkDay } from './calendar.js';
 import { findMove, isOpen } from './machine.js';
-import { ClaimChanged, ClaimDocumentLimit, ClaimMoveRefused, NO_MESSAGES, type ClaimActor, type ClaimBundle, type ClaimChange,
+import { ClaimChanged, ClaimDocumentLimit, ClaimMoveRefused, documentCap, NO_MESSAGES, type ClaimActor, type ClaimBundle, type ClaimChange,
   type ClaimDocumentAccessRecord, type ClaimDocumentRecord, type ClaimEmailRecord, type ClaimEventRecord, type ClaimInfoRequestRecord,
   type ClaimMessages, type ClaimNoticeRecord, type ClaimProposalRecord, type ClaimQueueQuery, type ClaimRecord, type ClaimsRepository,
   type ClaimTransitionRecord, type OpsRoleRecord } from './types.js';
 
+/** The store beside this one, for what the database looks up by itself. Where nobody says who belongs to a firm, its notices are shown to nobody. */
+type Webapp = Pick<AuditLog, 'appendAudit'> & Partial<Pick<OrganizationsRepository, 'getOrganization'> & Pick<MembersRepository, 'getMembership'>>;
 const refused = (why: string) => new ClaimMoveRefused(why);
 const roleKey = (userId: string, role: OpsRole) => `${userId}:${role}`;
 
@@ -31,7 +33,7 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
   private nextCase = 1;
   private nextTransition = 1;
 
-  constructor(private readonly audit?: Pick<AuditLog, 'appendAudit'>) {}
+  constructor(private readonly webapp?: Webapp) {}
 
   /** Forgets everything, the case numbers included, as the debug reset does with the policies. */
   clear(): void {
@@ -80,6 +82,8 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
   async hasOpenClaim(orgId: string) { return [...this.claims.values()].some(claim => claim.org_id === orgId && isOpen(claim.state)); }
 
   async apply(change: ClaimChange) {
+    // Asked before anything is read: from there to the end nothing waits, so two changes at once never mix.
+    const orgDeleted = await this.isDeleted(this.claims.get(change.claimId)?.org_id);
     const stored = this.claims.get(change.claimId);
     if (!stored) throw new Error('Claim not found');
     const { actor, at } = change;
@@ -128,7 +132,9 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
       if (rule.note && !move.note?.trim()) throw refused('This move needs a note');
       const decides = move.to === 'accepted' || move.to === 'partial' || move.to === 'denied';
       if (decides && !(change.review?.status === 'approved' && proposal?.result === move.to)) throw refused('A decision needs its approved proposal');
-      if (next.state === 'draft' && (move.to === 'submitted' || move.to === 'circumstance_noted')) this.seal(next, patch, at);
+      const seals = next.state === 'draft' && (move.to === 'submitted' || move.to === 'circumstance_noted');
+      if ((seals || move.to === 'reopened') && orgDeleted) throw refused('The organization was deleted');
+      if (seals) this.seal(next, patch, at);
       if (next.state === 'circumstance_noted' && move.to === 'submitted' && !this.hasDemandFile(stored.id)) throw refused('The demand has no document');
       log.push([stored.id, next.state, move.to, mover, at, move.note, decides ? proposal : null]);
       next.state = move.to;
@@ -172,9 +178,15 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
       if (item?.kind !== 'document') throw refused('Nothing asks for this document');
     }
     const items = document.purpose === 'info' ? this.openRequestOf(claim.id)!.items.map(item => item.id) : null;
+    // Of a demand, the firm's files of its report, the firm's since it was sent and ARCA's count apart.
     const alike = [...this.documents.values()].filter(row => row.claim_id === claim.id && row.purpose === document.purpose
-      && (items === null || items.includes(row.item_id!)));
-    if (alike.length >= limit) throw new ClaimDocumentLimit();
+      && (items ? items.includes(row.item_id!) : row.uploaded_by_type === document.uploaded_by_type
+        && (row.uploaded_by_type === 'operations' || claim.reported_at === null || row.uploaded_at > claim.reported_at)));
+    // One more file of an item leaves a place for each document of the request still missing.
+    const sent = (itemId: string) => alike.some(row => row.item_id === itemId);
+    const kept = document.purpose === 'info' && sent(document.item_id!)
+      ? this.openRequestOf(claim.id)!.items.filter(item => item.kind === 'document' && !sent(item.id)).length : 0;
+    if (alike.length + kept >= documentCap(document, limit)) throw new ClaimDocumentLimit();
     this.documents.set(document.id, structuredClone(document));
     return structuredClone(document);
   }
@@ -190,10 +202,16 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
     this.accesses.push(structuredClone(access));
   }
   async documentsOfClosedBefore(before: string, limit: number) {
-    return structuredClone([...this.documents.values()].filter(document => document.purged_at === null)
-      .map(document => ({ document, claim: this.claims.get(document.claim_id)! }))
-      .filter(({ claim }) => !isOpen(claim.state) && claim.closed_at !== null && claim.closed_at < before)
-      .sort((a, b) => a.claim.closed_at!.localeCompare(b.claim.closed_at!) || a.document.uploaded_at.localeCompare(b.document.uploaded_at))
+    const day = newYorkDay(Date.parse(before));
+    const documents = [...this.documents.values()];
+    const endedAt = (claim: ClaimRecord) => claim.closed_at ?? claim.updated_at;
+    const over = (claim: ClaimRecord) => claim.state === 'draft'
+      ? claim.updated_at < before && !documents.some(document => document.claim_id === claim.id && document.uploaded_at >= before)
+      : !isOpen(claim.state) && claim.closed_at !== null && claim.closed_at < before
+        && (claim.policy_effective_to === null || claim.policy_effective_to < day);
+    return structuredClone(documents.filter(document => document.purged_at === null)
+      .map(document => ({ document, claim: this.claims.get(document.claim_id)! })).filter(({ claim }) => over(claim))
+      .sort((a, b) => endedAt(a.claim).localeCompare(endedAt(b.claim)) || a.document.uploaded_at.localeCompare(b.document.uploaded_at))
       .slice(0, limit));
   }
   async markDocumentPurged(documentId: string, at: string) {
@@ -222,7 +240,10 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
   }
 
   async notices(userId: string, limit: number) {
-    const own = [...this.noticeRows.values()].filter(notice => notice.user_id === userId)
+    const all = [...this.noticeRows.values()].filter(notice => notice.user_id === userId);
+    const visible = new Map(await Promise.all([...new Set(all.map(notice => notice.org_id))]
+      .map(async orgId => [orgId, await this.sees(userId, orgId)] as const)));
+    const own = all.filter(notice => visible.get(notice.org_id))
       .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
     return structuredClone({ unread: own.filter(notice => notice.read_at === null).length,
       notices: own.slice(0, limit).map(notice => ({ ...notice, case_number: this.claims.get(notice.claim_id)!.case_number! })) });
@@ -251,7 +272,15 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
   }
 
   private async auditRole(action: string, userId: string, role: OpsRole, audit: { actor: AuditActor; at: string }) {
-    await this.audit?.appendAudit({ id: randomUUID(), ...audit.actor, org_id: null, action, target: userId, data: { role }, created_at: audit.at });
+    await this.webapp?.appendAudit({ id: randomUUID(), ...audit.actor, org_id: null, action, target: userId, data: { role }, created_at: audit.at });
+  }
+  /** A firm's notices while the person belongs to it and it is not deleted; ARCA's while they handle claims or lead them. */
+  private async sees(userId: string, orgId: string | null) {
+    if (orgId === null) return this.holds(userId, 'claims_handler') || this.holds(userId, 'claims_lead');
+    return !await this.isDeleted(orgId) && !!await this.webapp?.getMembership?.(orgId, userId);
+  }
+  private async isDeleted(orgId: string | undefined) {
+    return orgId !== undefined && !!(await this.webapp?.getOrganization?.(orgId))?.deleted_at;
   }
   private holds(userId: string, role: OpsRole) { return this.roles.has(roleKey(userId, role)); }
   /** Whoever acts for ARCA is a lead, or the handler of the claim, or a handler taking one that nobody has. */
@@ -269,7 +298,7 @@ export class InMemoryClaimsRepository implements ClaimsRepository {
     claim.case_number = `ARCA-CLM-${newYorkDay(Date.parse(at)).slice(0, 4)}-${String(this.nextCase).padStart(6, '0')}`;
     claim.reported_at = at;
   }
-  private hasDemandFile(claimId: string) { return [...this.documents.values()].some(row => row.claim_id === claimId && row.purpose === 'demand'); }
+  private hasDemandFile(claimId: string) { return [...this.documents.values()].some(row => row.claim_id === claimId && row.purpose === 'demand' && row.purged_at === null); }
   private hasFile(itemId: string) { return [...this.documents.values()].some(row => row.item_id === itemId); }
   private openRequestOf(claimId: string) {
     return [...this.requests.values()].find(request => request.claim_id === claimId && request.status === 'open') ?? null;

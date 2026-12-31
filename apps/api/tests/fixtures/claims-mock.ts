@@ -21,17 +21,32 @@ export async function mockApi(overrides: Record<string, string> = {}) {
   return { app, call, login, seed };
 }
 
-/** The demo firm and ARCA's people around one claim. Every answer is parsed with the contract the front validates with. */
-export async function claimsJourney() {
-  const api = await mockApi();
-  const orgId = (await api.seed()).organization.id;
-  const [owner, member, handler, lead] = await Promise.all(['owner', 'member', 'handler', 'lead'].map(name => api.login(name))) as [string, string, string, string];
+/** Where a journey happens: an API, a firm with a policy and ARCA's people by their tokens, and a clock that runs the timer when it moves. */
+export type JourneyStage = { call: (method: string, path: string, token?: string, body?: unknown) => Promise<{ status: number; body: unknown }>;
+  orgId: string; owner: string; member: string; handler: string; lead: string; now: () => number; advance: (days: number) => Promise<void> };
+
+/** The demo firm, in mock. */
+async function mockStage(): Promise<JourneyStage> {
+  const { call, login, seed } = await mockApi();
+  const orgId = (await seed()).organization.id;
+  const [owner, member, handler, lead] = await Promise.all(['owner', 'member', 'handler', 'lead'].map(login)) as [string, string, string, string];
+  let now = Date.now();
+  return { call, orgId, owner, member, handler, lead, now: () => now, advance: async days => {
+    const { status, body } = await call('POST', '/__debug/claims/advance', owner, { hours: days * 24 });
+    if (status !== 200) throw new Error(`The clock did not move: ${status}`);
+    now = Date.parse((body as { now: string }).now);
+  } };
+}
+
+/** One claim around a firm and ARCA's people. Every answer is parsed with the contract the front validates with. */
+export async function claimsJourney(stage?: JourneyStage) {
+  const { call, orgId, owner, member, handler, lead, now, advance } = stage ?? await mockStage();
   const ok = async (method: string, path: string, token: string, body?: unknown, status = 200) => {
-    const reply = await api.call(method, path, token, body);
+    const reply = await call(method, path, token, body);
     if (reply.status !== status) throw new Error(`${method} ${path}: ${reply.status} ${JSON.stringify(reply.body)}`);
     return reply.body;
   };
-  let now = Date.now(), claimId = '';
+  let claimId = '';
   const mine = () => `/orgs/${orgId}/claims/${claimId}`;
   const full = (body: unknown) => {
     const view = InsuredClaimView.parse(body);
@@ -46,8 +61,8 @@ export async function claimsJourney() {
     return ok('POST', path, token, form, 201);
   };
   return {
-    ...api, orgId, owner, member, handler, lead, ok, read,
-    today: (days = 0) => newYorkDay(now + days * 86_400_000),
+    orgId, owner, member, handler, lead, ok, read,
+    today: (days = 0) => newYorkDay(now() + days * 86_400_000),
     /** Writes a report and sends it; with a demand, its document goes too. */
     async report(report: FnolSubmission) {
       claimId = full(await ok('POST', `/orgs/${orgId}/claims`, owner, undefined, 201)).id;
@@ -73,7 +88,28 @@ export async function claimsJourney() {
     states: async () => OpsClaimLog.parse(await ok('GET', `/admin/claims/${claimId}/log`, lead)).transitions.map(({ to, actorType }) => [to, actorType] as [typeof CLAIM_STATES[number], string]),
     notices: async (token: string) => ClaimNoticeList.parse(await ok('GET', '/notifications', token)).notices.map(notice => notice.kind),
     /** Moves the claims clock, which runs the timer. */
-    async days(count: number) { now = Date.parse((await ok('POST', '/__debug/claims/advance', owner, { hours: count * 24 }) as { now: string }).now); },
+    days: advance,
   };
 }
 export type ClaimsJourney = Awaited<ReturnType<typeof claimsJourney>>;
+
+export const reportOf = (j: ClaimsJourney, demand: boolean): FnolSubmission => ({ awarenessDate: j.today(-2),
+  demand: demand ? { exists: true, kind: 'demand_letter', receivedDate: j.today(-1) } : { exists: false, kind: null, receivedDate: null },
+  incidentCategory: 'work_product_harm', shortDescription: 'The research assistant cited two cases that do not exist.',
+  aiSystems: [{ vendor: 'Acme', tool: 'Research Assistant', version: null }], contact: { name: 'Dana Reyes', email: 'dana@firm.example', phone: '+1 305 555 0100' }, deadlines: [] });
+const COVERAGE = { inForce: true, withinPeriod: true, withinRetro: 'no_retroactive_date' as const, triggered: ['ai_work_product_errors' as const], reservationOfRights: false };
+const CAUSATION = { system: 'Research Assistant', input: 'A question on limitation periods', output: 'Two cases that do not exist', howUsed: 'Pasted into a brief',
+  reviewProcess: 'One associate read it', linkToHarm: 'The motion was denied' };
+
+/** From the queue to a decision told to the firm. */
+export async function decide(j: ClaimsJourney, result: 'accepted' | 'denied') {
+  await j.command(j.handler, { type: 'confirm_category', category: 'work_product_harm' });
+  await j.command(j.handler, { type: 'start_coverage_review', note: null });
+  await j.command(j.handler, { type: 'save_coverage', coverage: COVERAGE });
+  await j.command(j.handler, { type: 'set_reserve', reserveCents: 4_000_000, note: 'A first look' });
+  await j.command(j.handler, { type: 'start_investigation', note: null });
+  await j.command(j.handler, { type: 'save_investigation', causation: CAUSATION, forensicVendor: null });
+  await j.command(j.handler, { type: 'send_to_decision', note: null });
+  const { proposals } = await j.command(j.handler, { type: 'propose_decision', result, reason: 'Reserve of 40,000 fits', message: `Your claim is ${result}.` });
+  return j.command(j.lead, { type: 'approve_decision', proposalId: proposals[0]!.id });
+}

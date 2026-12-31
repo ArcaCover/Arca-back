@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CLAIM_ACTOR_TYPES, CLAIM_DECISIONS, CLAIM_STATES, EMPTY_FNOL, type ClaimDecision, type ClaimState, type FnolDraft } from '@arca/contracts';
 import { CLAIM_MOVES, findMove, isOpen } from '../../src/claims/machine.js';
-import { ClaimChanged, ClaimDocumentLimit, ClaimMoveRefused, type ClaimActor, type ClaimBundle, type ClaimChange, type ClaimDocumentRecord, type ClaimMessages,
+import { ARCA_DEMAND_FILES_MAX, ClaimChanged, ClaimDocumentLimit, ClaimMoveRefused, type ClaimActor, type ClaimBundle, type ClaimChange, type ClaimDocumentRecord, type ClaimMessages,
   type ClaimPatch, type ClaimRecord, type ClaimsRepository } from '../../src/claims/types.js';
-import type { AuditLog } from '../../src/webapp/types.js';
+import type { WebappRepository } from '../../src/webapp/types.js';
 
 /**
  * The contract every ClaimsRepository keeps: the in-memory store and the Supabase one over PGlite run these same tests, and so can the
@@ -17,7 +17,8 @@ export type ClaimsTarget = {
   repository: ClaimsRepository;
   /** An organization with an issued policy. */
   firm(): Promise<ClaimsFirm>;
-  audit: Pick<AuditLog, 'listAllAudit'>;
+  /** The store beside it: the organizations, their members and the audit. */
+  webapp: Pick<WebappRepository, 'listAllAudit' | 'addMember' | 'removeMember' | 'markOrganizationDeleted'>;
   close?(): Promise<void>;
 };
 
@@ -114,9 +115,10 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
     }
     const actorOf = (type: ClaimActor['type']) => type === 'insured' ? insured : type === 'operations' ? lead : system;
     /** A claim in a state, brought there move by move. */
-    async function reach(state: ClaimState): Promise<ClaimRecord> {
-      let claim = await draft();
-      for (const to of PATHS.get(state)!) claim = await move(claim, to, actorOf(CLAIM_MOVES.find(row => row.from === claim.state && row.to === to)!.actor));
+    async function reach(state: ClaimState, from?: ClaimRecord): Promise<ClaimRecord> {
+      let claim = from ?? await draft();
+      const path = PATHS.get(state)!;
+      for (const to of path.slice(path.indexOf(claim.state) + 1)) claim = await move(claim, to, actorOf(CLAIM_MOVES.find(row => row.from === claim.state && row.to === to)!.actor));
       return claim;
     }
     /** The change is refused, and the claim and all that hangs from it stay as they were. */
@@ -258,6 +260,7 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
       it('refuses a change made on a claim that changed since, with nothing of it written', async () => {
         const read = await reach('triage');
         const key = uuid(), person = uuid();
+        await repo.grantOpsRole(person, 'claims_handler', null, byScript());
         const late = (actor: ClaimActor, revision: number): ClaimChange => ({ claimId: read.id, revision, at: tick(), actor,
           patch: { reserve_cents: 5 }, moves: [{ to: 'coverage_review', by: 'actor', note: null }], openRequest: requestOf('answer'),
           events: [{ id: uuid(), kind: 'note', text: 'Late', data: {} }], messages: { notices: [noticeOf(person, key)], emails: [] } });
@@ -287,6 +290,16 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
         await change(claim, { at, events });
         expect((await repo.bundle(claim.id))!.events).toEqual(events.map(event => ({ ...event, claim_id: claim.id, at, actor_id: lead.userId })));
       });
+    });
+
+    it('neither sends nor reopens a claim of a deleted organization', async () => {
+      const gone = await target.firm();
+      const unsent = await draft(gone.orgId), closed = await reach('closed', await send(await draft(gone.orgId), sealOf(gone)));
+      const reopen = (claim: ClaimRecord) => change(claim, { moves: [{ to: 'reopened', by: 'actor', note: 'New facts' }, { to: 'triage', by: 'system', note: null }] });
+      await target.webapp.markOrganizationDeleted(gone.orgId, tick());
+      await refuses(unsent, () => send(unsent, sealOf(gone)));
+      await refuses(closed, () => reopen(closed));
+      expect((await reopen(await reach('closed'))).state).toBe('triage');
     });
 
     describe('who acts for ARCA', () => {
@@ -421,6 +434,30 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
         expect((await repo.bundle(claim.id))!.documents).toHaveLength(20);
         expect(await repo.get(claim.id)).toEqual(waiting);
       });
+      it('keeps a place of a request for each document still missing', async () => {
+        const asking = requestOf('document', 'document', 'answer', 'document');
+        const waiting = await change(await send(await draft()), { moves: [{ to: 'info_requested', by: 'actor', note: null }], openRequest: asking });
+        const upload = (item: number) => repo.addDocument(documentOf(waiting, { purpose: 'info', item_id: asking.items[item]!.id }), 10);
+        for (let i = 0; i < 8; i++) await upload(0);
+        await refuses(waiting, () => upload(0), ClaimDocumentLimit);
+        await upload(1);
+        await refuses(waiting, () => upload(0), ClaimDocumentLimit);
+        await upload(3);
+        await refuses(waiting, () => upload(3), ClaimDocumentLimit);
+      });
+      it('counts the files of the report, those since it was sent and those of ARCA each apart', async () => {
+        const claim = await draft();
+        const byFirm = () => repo.addDocument(documentOf(claim), 10);
+        const byArca = () => repo.addDocument(documentOf(claim, { uploaded_by: lead.userId, uploaded_by_type: 'operations' }), 10);
+        for (let i = 0; i < 10; i++) await byFirm();
+        await refuses(claim, byFirm, ClaimDocumentLimit);
+        const noted = await change(claim, { patch: sealOf(firm), moves: [{ to: 'circumstance_noted', by: 'actor', note: null }] }, insured);
+        for (let i = 0; i < ARCA_DEMAND_FILES_MAX; i++) await byArca();
+        await refuses(noted, byArca, ClaimDocumentLimit);
+        for (let i = 0; i < 10; i++) await byFirm();
+        await refuses(noted, byFirm, ClaimDocumentLimit);
+        expect((await repo.bundle(claim.id))!.documents).toHaveLength(ARCA_DEMAND_FILES_MAX + 20);
+      });
       it('takes one only where something asks for it', async () => {
         const asking = requestOf('answer', 'document');
         const waiting = await change(await reach('triage'), { moves: [{ to: 'info_requested', by: 'actor', note: null }], openRequest: asking });
@@ -454,8 +491,8 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
         await refuses(sent, () => repo.removeDraftDocument(claim.id, kept.id));
       });
       it('lists for the purge the files of claims that ended before a moment, oldest first, until they are marked', async () => {
-        const end = async (closedAt: string) => {
-          const claim = await send(await draft());
+        const end = async (closedAt: string, policyEnds = '2019-06-01') => {
+          const claim = await send(await draft(), { ...sealOf(firm), policy_effective_to: policyEnds });
           for (let i = 0; i < 2; i++) await repo.addDocument(documentOf(claim), 10);
           return change(claim, { moves: [{ to: 'withdrawn', by: 'actor', note: null }], patch: { closed_at: closedAt } }, insured);
         };
@@ -474,12 +511,46 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
         for (const { document } of due) await repo.markDocumentPurged(document.id, at);
         expect(await repo.documentsOfClosedBefore('2020-01-02T00:00:00.001Z', 10)).toEqual([]);
       });
+      it('counts the period of a claim from the end of its policy too, and that of a report never sent from its last change', async () => {
+        const before = '2016-03-02T04:59:59.000Z', old = '2016-01-01T00:00:00.000Z';
+        const ended = async (policyEnds: string) => {
+          const claim = await send(await draft(), { ...sealOf(firm), policy_effective_to: policyEnds });
+          await repo.addDocument(documentOf(claim), 10);
+          return change(claim, { moves: [{ to: 'withdrawn', by: 'actor', note: null }], patch: { closed_at: old } }, insured);
+        };
+        const unsent = async (updatedAt: string, ...uploads: string[]) => {
+          const claim = await repo.create(draftOf(firm.orgId, { created_at: old, updated_at: updatedAt }));
+          for (const uploaded_at of uploads) await repo.addDocument(documentOf(claim, { uploaded_at }), 10);
+          return claim;
+        };
+        // The moment asked for is still the first of March in New York.
+        const over = await ended('2016-02-29');
+        await ended('2016-03-01');
+        const dropped = await change(await unsent(old, old), { moves: [{ to: 'withdrawn', by: 'actor', note: null }], patch: { closed_at: plus(old, 1) } }, insured);
+        const left = await unsent(plus(old, 2), old);
+        await unsent(before, old);
+        // Still being written: a file of it is new, though the rest is not.
+        await unsent(old, old, before);
+        const due = await repo.documentsOfClosedBefore(before, 10);
+        expect(due.map(row => row.claim.id)).toEqual([over.id, dropped.id, left.id]);
+        expect(await repo.documentsOfClosedBefore(before, 2)).toEqual(due.slice(0, 2));
+        for (const { document } of due) await repo.markDocumentPurged(document.id, tick());
+        // A report whose file is gone needs it again.
+        await refuses(left, () => send(left, sealOf(firm, reportOf({ demand: DEMAND }))));
+        await repo.addDocument(documentOf(left), 10);
+        expect((await send(left, sealOf(firm, reportOf({ demand: DEMAND })))).state).toBe('triage');
+      });
     });
 
     describe('messages', () => {
+      const staffed = async () => {
+        const userId = uuid();
+        await repo.grantOpsRole(userId, 'claims_handler', null, byScript());
+        return userId;
+      };
       it('tells each thing once, whether it comes with a change, by itself or twice together', async () => {
         const claim = await reach('triage');
-        const person = uuid(), notice = noticeOf(person), email = { ...emailOf(), dedupe_key: notice.dedupe_key };
+        const person = await staffed(), notice = noticeOf(person), email = { ...emailOf(), dedupe_key: notice.dedupe_key };
         const twice = () => ({ notices: [notice, { ...notice, id: uuid() }], emails: [email, { ...email, id: uuid() }] });
         const at = '2019-01-01T00:00:00.000Z';
         await change(claim, { at, messages: twice() });
@@ -517,7 +588,8 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
       });
       it('lists a person their own notices, newest first, counts all the unread, and marks only theirs', async () => {
         const claim = await reach('triage');
-        const [person, stranger] = [uuid(), uuid()];
+        const [person, stranger] = [await staffed(), await staffed()];
+        await target.webapp.addMember({ org_id: firm.orgId, user_id: person, role: 'member', invited_by: null, created_at: tick() });
         const base = tick();
         const mine = [noticeOf(person), { ...noticeOf(person), org_id: firm.orgId, kind: 'info_reminder' as const, due_date: '2027-02-01' },
           { ...noticeOf(person), kind: 'target_missed' as const, clock: 'coverage_position' as const }];
@@ -534,6 +606,37 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
         await repo.readNotices(person, { upTo: base }, plus(at, 9));
         expect((await repo.notices(person, 10)).notices.map(notice => [notice.id, notice.read_at])).toEqual([[newest, at], [middle, null], [oldest, plus(at, 5)]]);
         expect((await repo.notices(stranger, 10)).unread).toBe(3);
+      });
+      it('lists and counts only what the person may still see: their organizations that live, and ARCA\'s while they hold a role over claims', async () => {
+        const claim = await reach('triage'), left = await target.firm(), deleted = await target.firm(), kept = await target.firm();
+        const person = await staffed(), owner = uuid();
+        for (const { orgId } of [left, deleted, kept]) {
+          await target.webapp.addMember({ org_id: orgId, user_id: owner, role: 'owner', invited_by: null, created_at: tick() });
+          await target.webapp.addMember({ org_id: orgId, user_id: person, role: 'admin', invited_by: null, created_at: tick() });
+        }
+        const notices = [noticeOf(person), ...[kept, deleted, left].map(({ orgId }) => ({ ...noticeOf(person), org_id: orgId }))];
+        const [arca, ofKept, ofDeleted, ofLeft] = notices.map(notice => notice.id) as [string, string, string, string];
+        const base = tick();
+        for (const [index, notice] of notices.entries()) await repo.enqueue(claim.id, { notices: [notice], emails: [] }, plus(base, index));
+        const sees = async (limit = 10) => {
+          const page = await repo.notices(person, limit);
+          return [page.unread, ...page.notices.map(notice => notice.id)];
+        };
+        expect(await sees()).toEqual([4, ofLeft, ofDeleted, ofKept, arca]);
+        await target.webapp.removeMember(left.orgId, person, { actorUserId: owner, actorRole: 'owner', audit: { actor_kind: 'member', actor_user_id: owner }, at: tick() });
+        await target.webapp.markOrganizationDeleted(deleted.orgId, tick());
+        // What is hidden takes no place in a page.
+        expect(await sees(1)).toEqual([2, ofKept]);
+        expect(await sees()).toEqual([2, ofKept, arca]);
+        await repo.revokeOpsRole(person, 'claims_handler', byScript());
+        await repo.grantOpsRole(person, 'underwriter', null, byScript());
+        expect(await sees()).toEqual([1, ofKept]);
+        await repo.readNotices(person, { ids: [ofLeft, arca] }, tick());
+        expect(await sees()).toEqual([1, ofKept]);
+        await repo.readNotices(person, { upTo: plus(base, 10) }, tick());
+        expect(await sees()).toEqual([0, ofKept]);
+        await repo.grantOpsRole(person, 'claims_lead', null, byScript());
+        expect(await sees()).toEqual([0, ofKept, arca]);
       });
     });
 
@@ -616,7 +719,7 @@ export function describeClaimsRepository(name: string, setup: () => Promise<Clai
         expect(await repo.revokeOpsRole(person, 'underwriter', later)).toBe(true);
         expect(await repo.revokeOpsRole(person, 'underwriter', later)).toBe(false);
         expect(await repo.opsRoles(person)).toEqual(['claims_lead']);
-        const rows = (await target.audit.listAllAudit({ limit: 500 })).filter(row => row.target === person).reverse();
+        const rows = (await target.webapp.listAllAudit({ limit: 500 })).filter(row => row.target === person).reverse();
         expect(rows.map(({ action, org_id, actor_kind, actor_user_id, data }) => [action, org_id, actor_kind, actor_user_id, data])).toEqual([
           ['ops_role.granted', null, 'platform', lead.userId, { role: 'underwriter' }], ['ops_role.granted', null, 'platform', lead.userId, { role: 'claims_lead' }],
           ['ops_role.revoked', null, 'platform', lead.userId, { role: 'underwriter' }]]);

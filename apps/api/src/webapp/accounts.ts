@@ -38,7 +38,11 @@ export class AccountService {
   async me(user: AppUser): Promise<MeResponse> {
     await this.ensureProfile(user);
     const memberships = (await this.deps.orgs.listOrganizationsForUser(user.userId)).filter(({ org }) => org.deleted_at === null);
-    const opsRoles = await this.deps.opsRoles?.opsRoles(user.userId);
+    // Only what depends on the roles waits for them: a claims store that fails never takes `/me`, and the whole webapp, with it.
+    const opsRoles = await this.deps.opsRoles?.opsRoles(user.userId).catch((error: unknown) => {
+      console.error(`[claims] ops roles of ${user.userId} unavailable (${error instanceof Error ? error.name : 'unknown error'})`);
+      return [];
+    });
     return { user: { id: user.userId, email: user.email },
       organizations: await Promise.all(memberships.map(({ org, role }) => this.deps.organizations.view(org, role))),
       platformAdmin: await this.deps.admins.isPlatformAdmin(user.userId),

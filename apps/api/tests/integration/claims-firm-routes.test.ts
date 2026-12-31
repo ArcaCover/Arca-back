@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { ClaimSettings, EMPTY_FNOL, InsuredClaimList, InsuredClaimView } from '@arca/contracts';
+import { CLAIMS_CONFIG } from '../../src/claims/config.js';
 import { movePatch } from '../../src/claims/lifecycle.js';
 import type { ClaimChange } from '../../src/claims/types.js';
 import { claimsHarness, fullReport, issuedPolicy, type ClaimsHarness, type Firm, type Person } from '../fixtures/claims.js';
@@ -125,6 +126,70 @@ describe('who may do what on the firm\'s routes', () => {
     expect((await h.call('GET', path, firm.owner.token)).body).toEqual({ notifyAdmins: true });
     await sent(h, firm);
     expect((await h.repository.notices(firm.admin.user.userId, 10)).unread).toBe(1);
+  });
+});
+
+describe('text the database cannot keep', () => {
+  it('loses its NUL and any half of an emoji before it is read, and nothing else', async () => {
+    const h = claimsHarness();
+    const firm = await h.firm();
+    const dirty = { ...report, shortDescription: '\u0000It cited\ud83d two\u0001 cases \ud83d\ude00\udc00.',
+      aiSystems: [{ vendor: 'Ac\u0000me', tool: 'Research Assistant', version: null }] };
+    expect(await draft(h, firm, dirty)).toMatchObject({ report: { shortDescription: 'It cited two\u0001 cases \ud83d\ude00.', aiSystems: [{ vendor: 'Acme' }] } });
+  });
+  it('is no text at all when nothing else is left: a 400, never an empty one stored', async () => {
+    const h = claimsHarness();
+    const firm = await h.firm();
+    expect(await h.call('PATCH', `/orgs/${firm.orgId}`, firm.owner.token, { name: '\u0000\ud83d' })).toMatchObject({ status: 400 });
+    expect(await h.call('PATCH', `/orgs/${firm.orgId}`, firm.owner.token, { name: 'Smith\u0000 & Co' })).toMatchObject({ status: 200, body: { name: 'Smith & Co' } });
+  });
+});
+
+describe('how much one firm opens and sends in a day', () => {
+  const DAY = 24 * 3_600_000;
+  const post = async (h: ClaimsHarness, path: string, by: Person, body?: unknown) => {
+    const response = await h.app.request(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { Authorization: `Bearer ${by.token}`, 'Content-Type': 'application/json' } });
+    return { status: response.status, error: (await response.json() as { error?: string }).error, retryAfter: response.headers.get('Retry-After') };
+  };
+  const limited = (seconds: number) => ({ status: 429, error: 'rate_limited', retryAfter: String(seconds) });
+
+  it('drafts stop at the limit, whoever of the firm opens them, until a day has gone by', async () => {
+    const h = claimsHarness();
+    const [firm, other] = [await h.firm(), await h.firm('other')];
+    for (let n = 0; n < CLAIMS_CONFIG.draftsPerDay; n++) {
+      expect((await post(h, claimsOf(firm), n % 2 ? firm.owner : firm.admin)).status).toBe(201);
+    }
+    h.advance(3_600_000);
+    expect(await post(h, claimsOf(firm), firm.owner)).toEqual(limited(23 * 3600));
+    expect(await h.repository.listByOrg(firm.orgId)).toHaveLength(CLAIMS_CONFIG.draftsPerDay);
+    // Who may not open one learns nothing of it, and another firm keeps its own count.
+    expect((await post(h, claimsOf(firm), firm.member)).status).toBe(403);
+    expect((await post(h, claimsOf(other), other.owner)).status).toBe(201);
+    h.advance(DAY);
+    expect((await post(h, claimsOf(firm), firm.owner)).status).toBe(201);
+  });
+  it('reports stop at the limit, with nothing sent to the address they name; one with something missing does not count', async () => {
+    const h = claimsHarness();
+    const firm = await h.firm();
+    const late = await draft(h, firm);
+    const submit = (claim: { id: string; revision: number }) => post(h, `${claimsOf(firm)}/${claim.id}/submit`, firm.owner, { revision: claim.revision });
+    const incomplete = await draft(h, firm, { ...report, shortDescription: '' });
+    for (let n = 0; n < 3; n++) expect((await submit(incomplete)).status).toBe(422);
+    // Two days of drafts, sent within one.
+    const drafts = [];
+    for (let n = 0; n < CLAIMS_CONFIG.reportsPerDay; n++) {
+      if (n === 20) h.advance(DAY);
+      drafts.push(await draft(h, firm));
+    }
+    for (const claim of drafts) expect((await submit(claim)).status).toBe(200);
+    await vi.waitFor(async () => expect(h.mailer.sent.length).toBeGreaterThanOrEqual(CLAIMS_CONFIG.reportsPerDay));
+    const told = (await h.repository.notices(firm.owner.user.userId, 100)).unread;
+    expect(await submit(late)).toEqual(limited(24 * 3600));
+    expect(await h.repository.get(late.id)).toMatchObject({ state: 'draft', case_number: null });
+    expect((await h.repository.notices(firm.owner.user.userId, 100)).unread).toBe(told);
+    h.claims.firm.clearLimits();
+    expect((await submit(late)).status).toBe(200);
   });
 });
 

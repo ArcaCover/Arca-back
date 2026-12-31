@@ -33,6 +33,7 @@ import type { WebappRepository } from './webapp/types.js';
 import { SimulatedClaims } from './claims/debug.js';
 import { seedClaimsFirm } from './debug/claims-firm.js';
 import type { SweepReport } from './claims/sweep.js';
+import type { ClaimsRepository } from './claims/types.js';
 import { SpendWatch } from './pipeline/spend-alert.js';
 
 /**
@@ -92,12 +93,27 @@ async function realWebapp(env: ReturnType<typeof loadEnv>, adapters: RealWebappA
   const documents = env.claimsEnabled ? adapters.claimDocuments!({ url: env.SUPABASE_URL!, key: env.supabaseKey!, bucket: env.CLAIMS_BUCKET }) : null;
   // A bucket anyone could read must never receive a file.
   await documents?.assertPrivate();
+  const claims = env.claimsEnabled ? adapters.claims!(client) : null;
+  if (claims) await requireClaimsTables(claims);
   const services = composeWebapp({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
-    claims: documents ? { repository: adapters.claims!(client), documents, mailer, emailFrom: env.emailFrom,
+    claims: claims && documents ? { repository: claims, documents, mailer, emailFrom: env.emailFrom,
       retentionDays: env.CLAIMS_RETENTION_DAYS ?? null } : undefined,
     assessments: deps.assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET, appBaseUrl: env.APP_BASE_URL,
     isDurableScan: deps.isDurableScan, bindingEnabled: env.bindingEnabled, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }) });
   return { services, auth };
+}
+
+/**
+ * Production does not migrate itself: claims switched on before their migration would fail for each firm that opens them. One read
+ * at start says it instead, as requireCatalogPrices does of the catalog.
+ */
+async function requireClaimsTables(claims: ClaimsRepository) {
+  try {
+    await claims.opsRoles('00000000-0000-0000-0000-000000000000');
+  } catch (error) {
+    throw new Error(`The real webapp cannot read the claims tables (${error instanceof Error ? error.message : 'unknown error'}): apply their `
+      + 'migration with npm run db:push, or start with CLAIMS_ENABLED=false', { cause: error });
+  }
 }
 
 /**

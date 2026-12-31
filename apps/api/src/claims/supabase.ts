@@ -3,7 +3,7 @@ import { CLAIM_STATES, type OpsRole } from '@arca/contracts';
 import type { StorageClient } from '../webapp/real-adapters.js';
 import type { AuditActor } from '../webapp/types.js';
 import { isOpen } from './machine.js';
-import { ClaimChanged, ClaimDocumentLimit, ClaimMoveRefused, type ClaimBundle, type ClaimChange, type ClaimDocumentAccessRecord,
+import { ClaimChanged, ClaimDocumentLimit, ClaimMoveRefused, documentCap, type ClaimBundle, type ClaimChange, type ClaimDocumentAccessRecord,
   type ClaimDocumentRecord, type ClaimEmailRecord, type ClaimInfoRequestRecord, type ClaimMessages, type ClaimNoticeRecord,
   type ClaimQueueQuery, type ClaimRecord, type ClaimsRepository } from './types.js';
 
@@ -109,7 +109,8 @@ export class SupabaseClaimsRepository implements ClaimsRepository {
   }
 
   async addDocument(document: ClaimDocumentRecord, limit: number) {
-    return record<ClaimDocumentRecord>('document', await this.rpc('add_insurance_claim_document', { p_document: document, p_limit: limit }, 'add the document'));
+    return record<ClaimDocumentRecord>('document', await this.rpc('add_insurance_claim_document',
+      { p_document: document, p_limit: documentCap(document, limit) }, 'add the document'));
   }
   async removeDraftDocument(claimId: string, documentId: string) {
     const row = await this.rpc<Row | null>('remove_draft_claim_document', { p_claim_id: claimId, p_document_id: documentId }, 'remove the document');

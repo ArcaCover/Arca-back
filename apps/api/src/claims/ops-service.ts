@@ -50,8 +50,12 @@ export class OpsClaimsService {
       : await access.requireContent(user, claimId);
     const bundle = await this.bundle(id);
     if (bundle.claim.revision !== revision) throw claimChanged();
-    await this.apply(await commandChange({ bundle, staff, now: clock(), messenger, policies: () => policies.issuedPolicies(bundle.claim.org_id),
-      handlers: () => this.liveHandlers() }, command));
+    const change = await commandChange({ bundle, staff, now: clock(), messenger, policies: () => policies.issuedPolicies(bundle.claim.org_id),
+      handlers: () => this.liveHandlers() }, command);
+    if (command.type === 'reopen' && await this.orgDeleted(bundle)) {
+      throw refuse('claim_move_refused', 'The organization was deleted, so its claims are not reopened');
+    }
+    await this.apply(change);
     const after = await this.bundle(id);
     // Read again: somebody may have given the case to another person since.
     return { claim: access.canRead(staff, after.claim) ? await this.view(after, staff) : null };
@@ -86,8 +90,14 @@ export class OpsClaimsService {
     return bundle;
   }
   private async view(bundle: ClaimBundle, staff: OpsStaff): Promise<OpsClaimDetail> {
-    const [policies, person] = await Promise.all([this.deps.policies.issuedPolicies(bundle.claim.org_id), this.people(peopleOf(bundle))]);
-    return detailView(bundle, policies, availableCommands(bundle, staff), person, this.deps.clock());
+    const [policies, person, orgDeleted] = await Promise.all([this.deps.policies.issuedPolicies(bundle.claim.org_id),
+      this.people(peopleOf(bundle)), this.orgDeleted(bundle)]);
+    const commands = availableCommands(bundle, staff).filter(type => type !== 'reopen' || !orgDeleted);
+    return detailView(bundle, policies, commands, person, this.deps.clock());
+  }
+  /** Its people can open nothing any more, so a claim of theirs would wait for an answer nobody can give. */
+  private async orgDeleted({ claim }: ClaimBundle): Promise<boolean> {
+    return (await this.deps.orgs.getOrganization(claim.org_id))?.deleted_at != null;
   }
   /** A closed account keeps its place in the history, but takes no new claim. */
   private async liveHandlers(): Promise<string[]> {

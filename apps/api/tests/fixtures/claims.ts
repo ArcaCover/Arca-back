@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import type { FnolSubmission, OpsRole, Role } from '@arca/contracts';
-import { InMemoryAssessmentRepository, type PolicyRecord } from '../../src/assessment/repository.js';
+import { InMemoryAssessmentRepository, type AssessmentRepository, type PolicyRecord } from '../../src/assessment/repository.js';
 import { InMemoryClaimsRepository } from '../../src/claims/in-memory.js';
 import { MemoryDocumentStore } from '../../src/claims/document-store.js';
+import type { ClaimsRepository, DocumentStore } from '../../src/claims/types.js';
 import { InMemoryRepository } from '../../src/repositories/in-memory.js';
 import { MockAppAuth, type AppUser } from '../../src/webapp/auth.js';
 import { MockBillingProvider } from '../../src/webapp/billing.js';
@@ -12,6 +13,7 @@ import { MemoryMailer } from '../../src/webapp/mailer.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 import { webappRoutes } from '../../src/webapp/routes.js';
 import { composeWebapp } from '../../src/webapp/services.js';
+import type { WebappRepository } from '../../src/webapp/types.js';
 
 export const APP_ORIGIN = 'https://app.arca.example';
 const SECRET = 'claims-tests-secret-0123456789abcdef';
@@ -37,20 +39,30 @@ export function fullReport(change: Partial<FnolSubmission> = {}): FnolSubmission
     contact: { name: 'Dana Reyes', email: 'dana@firm.example', phone: '+1 305 555 0100' }, deadlines: [], ...change };
 }
 
+type Options = { retentionDays?: number | null };
+/** Where a harness keeps what it writes. `insure` gives an organization a policy in force; `files` stands in for the memory of the process. */
+export type HarnessStores<W extends WebappRepository, C extends ClaimsRepository> = { webapp: W; repository: C; assessments: AssessmentRepository;
+  insure: (orgId: string) => Promise<void>; files?: DocumentStore };
+
 /** The whole webapp in memory with insurance claims on, a clock the test moves, and the same routes production serves. */
-export function claimsHarness(options: { retentionDays?: number | null } = {}) {
-  let now = NOW;
-  const clock = () => now;
+export function claimsHarness(options: Options = {}) {
   const webapp = new InMemoryWebappRepository(DEFAULT_PLANS);
-  const repository = new InMemoryClaimsRepository(webapp);
-  const documents = new MemoryDocumentStore({ linkBaseUrl: `${APP_ORIGIN}/files`, clock });
-  const mailer = new MemoryMailer();
   const policies: PolicyRecord[] = [];
   const assessments = new InMemoryAssessmentRepository();
   assessments.issuedPolicies = async orgId => structuredClone(policies.filter(policy => policy.org_id === orgId && policy.status === 'issued'));
+  return { ...claimsHarnessOver({ webapp, repository: new InMemoryClaimsRepository(webapp), assessments,
+    insure: async orgId => { policies.push(issuedPolicy(orgId)); } }, options), policies };
+}
+/** The same over other stores, which are all that changes. */
+export function claimsHarnessOver<W extends WebappRepository, C extends ClaimsRepository>({ webapp, repository, assessments, insure, files }: HarnessStores<W, C>,
+  options: Options = {}) {
+  let now = NOW;
+  const clock = () => now;
+  const documents = new MemoryDocumentStore({ linkBaseUrl: `${APP_ORIGIN}/files`, clock });
+  const mailer = new MemoryMailer();
   const services = composeWebapp({ repository: webapp, scans: new InMemoryRepository(), assessments, billing: new MockBillingProvider(APP_ORIGIN),
     sessionSecret: SECRET, appBaseUrl: APP_ORIGIN, now: clock,
-    claims: { repository, documents, mailer, emailFrom: 'ARCA <no-reply@arca.example>', retentionDays: options.retentionDays ?? null } });
+    claims: { repository, documents: files ?? documents, mailer, emailFrom: 'ARCA <no-reply@arca.example>', retentionDays: options.retentionDays ?? null } });
   const auth = new MockAppAuth(SECRET);
   const app: Hono = webappRoutes({ auth, services });
 
@@ -69,7 +81,7 @@ export function claimsHarness(options: { retentionDays?: number | null } = {}) {
     for (const [role, who] of [['admin', admin!], ['member', member!], ['viewer', viewer!]] as const) {
       await webapp.addMember({ org_id: orgId, user_id: who.user.userId, role, invited_by: owner!.user.userId, created_at: at });
     }
-    if (withPolicy) policies.push(issuedPolicy(orgId));
+    if (withPolicy) await insure(orgId);
     return { orgId, owner: owner!, admin: admin!, member: member!, viewer: viewer! };
   }
   /** Someone at ARCA with these roles. */
@@ -95,7 +107,7 @@ export function claimsHarness(options: { retentionDays?: number | null } = {}) {
       content_type: 'application/pdf', size_bytes: 13, object_path, uploaded_at: new Date(now).toISOString(), uploaded_by: by.user.userId,
       uploaded_by_type: 'insured', purged_at: null }, 10);
   }
-  return { app, services, claims: services.claims!, webapp, repository, documents, mailer, policies, person, firm, staff, call, attach,
+  return { app, services, claims: services.claims!, webapp, repository, documents, mailer, person, firm, staff, call, attach,
     clock, at: () => new Date(now).toISOString(), setNow: (instant: number | string) => { now = typeof instant === 'number' ? instant : Date.parse(instant); },
     advance: (ms: number) => { now += ms; } };
 }

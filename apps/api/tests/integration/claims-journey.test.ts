@@ -1,28 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { FnolSubmission } from '@arca/contracts';
-import { claimsJourney, type ClaimsJourney } from '../fixtures/claims-mock.js';
+import { claimsJourney, decide, reportOf } from '../fixtures/claims-mock.js';
 
 // Whole claims over HTTP in mock, from the first report to the end, as the two screens would make them (DN-15 §4).
-const reportOf = (j: ClaimsJourney, demand: boolean): FnolSubmission => ({ awarenessDate: j.today(-2),
-  demand: demand ? { exists: true, kind: 'demand_letter', receivedDate: j.today(-1) } : { exists: false, kind: null, receivedDate: null },
-  incidentCategory: 'work_product_harm', shortDescription: 'The research assistant cited two cases that do not exist.',
-  aiSystems: [{ vendor: 'Acme', tool: 'Research Assistant', version: null }], contact: { name: 'Dana Reyes', email: 'dana@firm.example', phone: '+1 305 555 0100' }, deadlines: [] });
-const COVERAGE = { inForce: true, withinPeriod: true, withinRetro: 'no_retroactive_date' as const, triggered: ['ai_work_product_errors' as const], reservationOfRights: false };
-const CAUSATION = { system: 'Research Assistant', input: 'A question on limitation periods', output: 'Two cases that do not exist', howUsed: 'Pasted into a brief',
-  reviewProcess: 'One associate read it', linkToHarm: 'The motion was denied' };
-
-/** From the queue to a decision told to the firm. */
-async function decide(j: ClaimsJourney, result: 'accepted' | 'denied') {
-  await j.command(j.handler, { type: 'confirm_category', category: 'work_product_harm' });
-  await j.command(j.handler, { type: 'start_coverage_review', note: null });
-  await j.command(j.handler, { type: 'save_coverage', coverage: COVERAGE });
-  await j.command(j.handler, { type: 'set_reserve', reserveCents: 4_000_000, note: 'A first look' });
-  await j.command(j.handler, { type: 'start_investigation', note: null });
-  await j.command(j.handler, { type: 'save_investigation', causation: CAUSATION, forensicVendor: null });
-  await j.command(j.handler, { type: 'send_to_decision', note: null });
-  const { proposals } = await j.command(j.handler, { type: 'propose_decision', result, reason: 'Reserve of 40,000 fits', message: `Your claim is ${result}.` });
-  return j.command(j.lead, { type: 'approve_decision', proposalId: proposals[0]!.id });
-}
 
 describe('an insurance claim from end to end', () => {
   it('is reported, answered, accepted, settled, resolved and closed by the clock', async () => {

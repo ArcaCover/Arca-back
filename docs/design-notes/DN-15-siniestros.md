@@ -79,6 +79,7 @@ Valen las 19 filas del spec §1.1, más estas:
 | N7 | `circumstance_noted` → `triage` | Handler o lead | Nota obligatoria. Reporte mal clasificado o que ya exige gestión |
 | N8 | `settlement_agreed` o `payment_pending` → `response_active` | Lead | Nota obligatoria. Corregir un monto; el anterior queda en el historial |
 | N9 | `resolved` → `reopened` → `triage` | Lead | Igual que la fila 19, sin esperar al cierre automático |
+| N10 | `denied` → `reopened` → `triage` | Lead | Nota obligatoria. Corregir una denegación aprobada por error (Jesús, 2026-12-31) |
 
 N7, N8 y N9, y los pedidos de información tras aceptar (abajo), los propuso la revisión del diseño y Jesús los aprobó el
 2026-12-31.
@@ -96,12 +97,14 @@ Reglas:
   documentos de terceros **sin cambiar el estado**: la firma sigue viendo «Covered — in progress», con el pedido y su
   fecha límite en el detalle. Lleva los mismos recordatorios; al vencer solo avisa a Arca, sin `on_hold`.
 - **Aprobación equivocada:** el lead registra el acuerdo que corresponda o lleva el caso a `resolved` y lo reabre (N9).
+  Una denegación se reabre directamente (N10), sin gastar la revisión de la firma ni esperar al cierre.
   La decisión nueva se comunica como otra decisión; la anterior no se borra.
+- Un caso de una organización borrada no se reabre.
 - **Caso abierto** es todo el que no esté en `draft`, `withdrawn` o `closed`. Incluye las circunstancias: para borrar la
   organización, la firma tiene que retirarlas antes. **[criterio]**
 - **`on_hold`** es una marca con fecha sobre `info_requested`, no un estado. La firma sigue viendo «Action needed» y
   puede responder. Se quita al salir de `info_requested`.
-- **`reopened`** es de paso: `closed` → `reopened` → `triage` en la misma transacción. Etiqueta: «Under review».
+- **`reopened`** es de paso: `closed`, `resolved` o `denied` → `reopened` → `triage` en la misma transacción. Etiqueta: «Under review».
 - **Retirar:** desde `draft`, `circumstance_noted` y todo estado anterior a `decision_pending`. Es definitivo, y el
   diálogo lo advierte.
 - **Convertir una circunstancia:** owner, admin, handler o lead, con los datos y el documento de la demanda. Sigue la
@@ -125,7 +128,8 @@ Owner y admin tienen los cuatro; member, solo `claims.contribute`; viewer, ningu
   puede responder y ve el nombre de lo que subió, pero no puede abrirlo.
 - Ser `claim_contact` no da acceso: esa persona recibe correos, y avisos dentro de la app solo si es miembro.
 - Las rutas de siniestros **no** exigen acceso pagado. Con ese filtro, una firma con la póliza vencida recibiría un 402
-  justo durante el ERP.
+  justo durante el ERP. Por lo mismo tampoco lo exigen listar los miembros, cambiar un rol, quitar a un miembro ni revocar
+  una invitación: quien dejó la firma no puede seguir leyendo sus siniestros. Invitar sí lo exige.
 - Puede abrir un siniestro una organización con al menos una póliza emitida, aunque esté vencida. Sin ninguna, no.
 
 **Arca.** Tabla nueva `arca_ops_roles`, con varios roles por persona, que se dan con un script auditado.
@@ -144,7 +148,8 @@ Owner y admin tienen los cuatro; member, solo `claims.contribute`; viewer, ningu
 - El underwriter ve número de caso, número de póliza, fecha de reporte, abierto o cerrado, y el monto acordado o, si no
   hay, la reserva.
 - `arca_admin` es el `platform_admins` que ya existe. Hoy no lo tiene nadie, y siniestros no lo necesita para operar.
-- `/me` lleva `opsRoles`, opcional y solo para quien tiene alguno.
+- `/me` lleva `opsRoles`, opcional y solo para quien tiene alguno. Si no se pueden leer, `/me` responde sin ellos y sigue
+  diciendo `claimsEnabled`: el lado de la firma no depende de los roles.
 
 ## 6. Datos
 
@@ -179,6 +184,8 @@ tienen).
 - Días hábiles: lunes a viernes sin los festivos federales de EE. UU. Las 24 horas son de reloj. **[criterio]**
 - Los números ajustables (30, 60, 5, 10, ventanas, límites) viven en una configuración propia con versión, y cada caso
   guarda la suya.
+- Una organización puede abrir 30 borradores y enviar 30 reportes en 24 horas; pasado eso, 429. Cada reporte gasta un número
+  de caso y escribe al correo que nombre. **[criterio]**
 
 **SLAs** **[criterio en qué detiene cada reloj]**
 
@@ -194,9 +201,9 @@ pasarla a `triage` (N7).
 
 ## 7. Documentos
 
-- Tipos: PDF, DOCX, JPEG y PNG; 20 MB por archivo y 10 archivos por reporte y por cada pedido de
-  información. Se comprueba la firma del archivo, no solo la
-  extensión. **[criterio]**
+- Tipos: PDF, DOCX, JPEG y PNG; 20 MB por archivo. Se comprueba la firma del archivo, no solo la extensión. **[criterio]**
+- Cantidad: la firma, 10 en el reporte, 10 desde que lo envió y 10 por cada pedido de información, donde se guarda un lugar para
+  cada documento que falta; Arca, 50 por caso. **[criterio]**
 - En el FNOL solo se sube el documento de la contraparte. En una respuesta, el handler marca cada punto como «respuesta
   escrita» o «documento de un tercero»; solo el segundo acepta archivo. La pantalla pide no subir material de trabajo
   de la firma.
@@ -204,11 +211,14 @@ pasarla a `triage` (N7).
   sin fila no hay enlace. Lo que se registra es cada enlace emitido, no cada uso dentro de esos minutos.
 - Un documento se puede quitar solo mientras el caso es borrador.
 - Retención: el borrado queda construido y probado, con el plazo sin definir. Sin plazo no borra nada. Borra el archivo
-  y conserva la fila con `purged_at`.
-- El proxy limita hoy todo a 32 KB. Se abre una excepción solo para la ruta de subida, y el despliegue tiene que recrear
-  el proxy. Producción y pilot comparten el Caddy de producción, así que pilot no sirve para ensayarlo: se prueba en
+  y conserva la fila con `purged_at`. El plazo cuenta desde lo último entre el cierre del caso y el fin de la póliza. En un
+  borrador nunca enviado, desde su último cambio o archivo. **[criterio]**
+- El proxy limita hoy todo a 32 KB. Se abren dos excepciones: 21 MB en las rutas de subida y 512 KB en los comandos de
+  Arca y las respuestas de la firma, cuyos textos pueden pasar de 32 KB. El despliegue tiene que recrear el proxy.
+  Producción y pilot comparten el Caddy de producción, así que pilot no sirve para ensayarlo: se prueba en
   local con la misma imagen de Caddy y se comprueba en producción con `CLAIMS_ENABLED=false`, antes de encender.
-- El bucket se crea con un script aparte. La API comprueba que es privado solo si `CLAIMS_ENABLED=true`.
+- El bucket se crea con un script aparte. Solo si `CLAIMS_ENABLED=true`, la API comprueba al arrancar que es privado y que
+  puede leer las tablas de siniestros; si no, no arranca.
 
 ## 8. Avisos
 
@@ -219,6 +229,8 @@ pasarla a `triage` (N7).
 - Los correos se guardan en la base en la misma transacción y se reintentan. Hoy uno que falla se pierde.
 - La campana pasa a mostrar avisos reales con estado de leído. Las alertas de ejemplo se quedan en Monitoring, donde ya
   están marcadas como ejemplo.
+- Cada persona ve solo los avisos de las organizaciones a las que sigue perteneciendo; los de Arca, solo mientras tenga un rol de
+  siniestros.
 - Un temporizador en el proceso de la API, cada 5 minutos, manda recordatorios (desde las 9:00 de Nueva York), marca
   `on_hold`, avisa los SLA, cierra casos, reintenta correos y corre la retención. Lo ya enviado queda en la base, así
   que un despliegue no repite ni pierde nada.
@@ -253,6 +265,7 @@ Fechas de siniestros en hora de Nueva York. Texto en inglés, componentes y toke
   hasta que producción lleve el proxy nuevo solo acepta archivos de menos de 32 KB.
 - **Base de datos y Storage reales** se ensayan en un Supabase local (`supabase start`, requiere Docker), que incluye
   Storage. El ensayo no usa «Arca-base»: es el proyecto de producción, y los casos no se pueden borrar.
+  La API lo hace cumplir: `live-debug` con proveedores reales y siniestros encendidos solo arranca con un `SUPABASE_URL` local.
 - **Dev** responde desde una grabación: no tendrá siniestros hasta volver a grabarla.
 
 ## 11. Orden de publicación
@@ -266,8 +279,9 @@ Todo el back va en `feat/claims` y todo el front en su propia rama. Nada llega a
    final al fusionar, porque el front sale antes; ya se hizo así con la 0.6.0. Los tags se publican desde la máquina de
    Jesús.
 5. **Front a producción.** Mientras el back no diga `claimsEnabled` en `/me` (campo opcional), la entrada no se muestra.
-6. **Migración** en producción con `npm run db:push`, y creación del bucket.
-7. **Back a producción** con `CLAIMS_ENABLED=false`, y después un PR pequeño que lo enciende. Volver atrás es apagarlo.
+6. **Migración** en producción con `npm run db:push`.
+7. **Back a producción** con `CLAIMS_ENABLED=false`; desde su contenedor se crea el bucket (runbook §10), y después un PR pequeño lo
+   enciende. Volver atrás es apagarlo.
 8. Roles y prueba en producción. Después queda encendido para toda organización con póliza emitida; hoy es una sola.
 9. `CLAUDE.md` y `docs/ESTADO.md` de los dos repos, incluida la regla del front que decía que un member no aporta
    evidencia.

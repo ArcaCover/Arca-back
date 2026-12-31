@@ -153,7 +153,7 @@ const COMMANDS: { readonly [T in OpsClaimCommandType]: Command<T> } = {
   convert_circumstance: { in: ['circumstance_noted'], run: async (context, { demand, deadlines }) => {
     const { bundle: { claim, documents }, now, messenger } = context;
     const recorded = demandEvent(context, demand, deadlines);
-    need({ 'a document of the demand': documents.some(document => document.purpose === 'demand') });
+    need({ 'a document of the demand': documents.some(document => document.purpose === 'demand' && document.purged_at === null) });
     return { ...conversion(claim, demand, deadlines, now), events: [recorded],
       messages: joinMessages(await messenger.toFirm(claim, 'claim_received', occurrence(claim)), await queued(context)) };
   } },
@@ -225,7 +225,7 @@ const COMMANDS: { readonly [T in OpsClaimCommandType]: Command<T> } = {
       events: [event('resolved', outcome, { lossLessons })], messages: await messenger.toFirm(claim, 'claim_resolved', occurrence(claim)) };
   } },
   // It is decided again, so the amounts and the outcome of the last time no longer count. Their events keep them.
-  reopen: { in: ['closed', 'resolved'], lead: true, run: async (context, { note }) => ({
+  reopen: { in: ['closed', 'resolved', 'denied'], lead: true, run: async (context, { note }) => ({
     moves: [{ to: 'reopened', by: 'actor', note }, { to: 'triage', by: 'system', note: null }],
     patch: movePatch(context.bundle.claim, ['reopened', 'triage'], context.now, { settlement: null, payable: null, outcome: null }),
     messages: await queued(context) }) },

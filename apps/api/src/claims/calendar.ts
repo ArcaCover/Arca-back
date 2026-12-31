@@ -46,6 +46,12 @@ export function addBusinessDays(day: string, count: number): string {
   }
   return current;
 }
+/** The business days after one day, through another: what is left of a count that ends on it. None when it is not later. */
+export function businessDaysBetween(from: string, to: string): number {
+  let count = 0;
+  for (let day = addDays(from, 1); day <= to; day = addDays(day, 1)) if (isBusinessDay(day)) count += 1;
+  return count;
+}
 /** Calendar days from one day to another; negative when the second comes first. */
 export const daysBetween = (from: string, to: string) => Math.round((utc(to).getTime() - utc(from).getTime()) / DAY_MS);
 

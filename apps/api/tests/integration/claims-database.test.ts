@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
-import { PGlite } from '@electric-sql/pglite';
-import { createClient } from '@supabase/supabase-js';
+import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CLAIM_STATES } from '@arca/contracts';
 import { CLAIM_MOVES, isOpen } from '../../src/claims/machine.js';
@@ -10,10 +8,10 @@ import { ClaimMoveRefused, type ClaimRecord } from '../../src/claims/types.js';
 import type { StorageClient } from '../../src/webapp/real-adapters.js';
 import { SupabaseWebappRepository } from '../../src/webapp/supabase.js';
 import { describeClaimsRepository, draftOf, sealOf, type ClaimsFirm } from '../conformance/claims-repository.js';
+import { clientOf, insuredFirm, migratedDatabase } from '../fixtures/claims-database.js';
 import { pglitePostgrest } from '../fixtures/pglite-postgrest.js';
 
 // The insurance claims migration and its store: the suite every store passes, then what only the database can be asked.
-const directory = new URL('../../../../supabase/migrations/', import.meta.url);
 const TABLES = ['insurance_claims', 'insurance_claim_counter', 'insurance_claim_transitions', 'claim_transition_log', 'insurance_claim_proposals',
   'insurance_claim_info_requests', 'insurance_claim_info_items', 'insurance_claim_documents', 'insurance_claim_document_access',
   'insurance_claim_events', 'arca_ops_roles', 'claim_notifications', 'claim_email_outbox', 'insurance_claim_settings'];
@@ -24,42 +22,29 @@ const RPCS = ['create_insurance_claim', 'apply_insurance_claim_change', 'add_ins
   'read_claim_notices', 'set_insurance_claim_settings', 'grant_ops_role', 'revoke_ops_role', 'read_insurance_claim',
   'list_org_insurance_claims', 'open_claim_info_requests', 'claim_documents_to_purge', 'list_claim_notices'];
 
-/** The client roles get everything new by default, as Supabase gives it, so what the migration does not revoke shows. */
-async function database(): Promise<PGlite> {
-  const db = new PGlite();
-  await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
-    alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
-    alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
-    alter default privileges in schema public grant all on functions to anon, authenticated, service_role;`);
-  for (const name of (await readdir(directory)).filter(file => file.endsWith('.sql')).sort()) {
-    await db.exec(await readFile(new URL(name, directory), 'utf8'));
+/** The UPDATE and DELETE statements of a function body, and those with no WHERE of their own: one inside parentheses is of something else. */
+function unbounded(body: string): { statements: number; missing: string[] } {
+  const code = body.replace(/--.*$|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/gm, '');
+  // Not `for update` nor `on conflict do update`, which take none.
+  const starts = [...code.matchAll(/(?<!\b(?:for|do)\s+)\b(?:update|delete\s+from)\s+(?!(?:of|skip|nowait)\b)/gi)];
+  const missing: string[] = [];
+  for (const { index } of starts) {
+    let depth = 0, own = '';
+    for (const char of code.slice(index)) {
+      if (char === ')') depth -= 1;
+      if (depth < 0 || (depth === 0 && char === ';')) break;
+      if (depth === 0) own += char === ')' ? ' ' : char;
+      if (char === '(') { depth += 1; own = own.slice(0, -1); }
+    }
+    if (!/\bwhere\b/i.test(own)) missing.push(own.trim());
   }
-  return db;
-}
-const clientOf = (fetch: typeof globalThis.fetch): StorageClient => createClient('http://pglite.test', 'sb_secret_fixture',
-  { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch } });
-/** An organization with a policy issued the way the API does it, through the client only: this runs on a real Supabase as well. */
-async function firmWith(client: StorageClient): Promise<ClaimsFirm> {
-  const orgId = randomUUID(), scan = `sc_${randomUUID().replaceAll('-', '')}`, assessment = `as_${scan}`, at = '2026-12-03T15:00:00.000Z';
-  const done = <T>({ data, error }: { data: T; error: unknown }) => { if (error) throw new Error('Unable to prepare a firm', { cause: error }); return data; };
-  done(await client.from('organizations').insert({ id: orgId, name: 'Smith & Co', created_by: randomUUID() }));
-  done(await client.from('scans').insert({ scan_id: scan, email: 'owner@firm.example', canonical_domain: 'firm.example', status: 'COMPLETED',
-    domain_resolution: { status: 'RESOLVED', canonicalDomain: 'firm.example' }, result: {} }));
-  done(await client.rpc('create_assessment', { p_record: { id: assessment, scan_id: scan, status: 'COMPLETED', bank_version: '4.0', bank_snapshot: {},
-    layer1_snapshot: {}, evidence_snapshot: {}, planner: 'rules', plan: {}, result: {}, attested_at: at, created_at: at, completed_at: at,
-    expires_at: '2027-01-03T15:00:00.000Z' } }));
-  const { policy } = done(await client.rpc('open_pending_policy', { p_policy: { assessment_id: assessment, scan_id: scan, org_id: orgId,
-    limit_amount: 1_000_000, annual_premium: 12_000, payment_option: 'annual', total_amount: 12_000, installment_count: 1, installment_amount: 12_000,
-    first_installment_amount: 12_000, config_version: '1.3.0', bank_version: '4.0', number_state: 'FL', policy_term_days: 365, at } })) as { policy: { id: string } };
-  const issued = done(await client.rpc('issue_paid_policy', { p_id: policy.id, p_issued_at: at, p_paid_session_id: 'cs_claims', p_subscription_id: null })) as {
-    policy: { policy_number: string } };
-  return { orgId, policyId: policy.id, policyNumber: issued.policy.policy_number };
+  return { statements: starts.length, missing };
 }
 
 describeClaimsRepository('Supabase over PGlite', async () => {
-  const db = await database();
+  const db = await migratedDatabase();
   const client = clientOf(pglitePostgrest(db));
-  return { repository: new SupabaseClaimsRepository(client), audit: new SupabaseWebappRepository(client), firm: () => firmWith(client), close: () => db.close() };
+  return { repository: new SupabaseClaimsRepository(client), webapp: new SupabaseWebappRepository(client), firm: () => insuredFirm(client), close: () => db.close() };
 });
 
 describe('the insurance claims migration', () => {
@@ -70,10 +55,10 @@ describe('the insurance claims migration', () => {
   const insured = { type: 'insured' as const, userId: randomUUID() }, lead = { type: 'operations' as const, userId: randomUUID() };
   const at = '2027-01-15T15:00:00.000Z';
   beforeAll(async () => {
-    db = await database();
+    db = await migratedDatabase();
     client = clientOf(pglitePostgrest(db));
     repository = new SupabaseClaimsRepository(client);
-    firm = await firmWith(client);
+    firm = await insuredFirm(client);
     await repository.grantOpsRole(lead.userId, 'claims_lead', null, { actor: { actor_kind: 'system', actor_user_id: null }, at });
   }, 120_000);
   afterAll(async () => { await db?.close(); });
@@ -104,6 +89,18 @@ describe('the insurance claims migration', () => {
     const key = (move: Record<string, unknown>) => `${move.from}>${move.to}:${move.actor}`;
     const sorted = (moves: ReadonlyArray<Record<string, unknown>>) => [...moves].sort((a, b) => key(a).localeCompare(key(b)));
     expect(sorted(stored)).toEqual(sorted(CLAIM_MOVES));
+  });
+  // Supabase loads `safeupdate` for the Data API: an UPDATE or a DELETE with no WHERE is refused there, inside a function too. PGlite has no such
+  // library, so the bodies are read instead.
+  it('has no UPDATE or DELETE without a WHERE in any function of the schema', async () => {
+    expect(unbounded('update public.t set a = (select b from x where c); delete from public.t; -- where\n update t set a = 1 where b;'))
+      .toEqual({ statements: 3, missing: ['update public.t set a =', 'delete from public.t'] });
+    const functions = await rows<{ name: string; body: string }>(`select proname as name, prosrc as body from pg_proc p join pg_language l on l.oid = p.prolang
+      where pronamespace = 'public'::regnamespace and lanname in ('sql', 'plpgsql') order by 1`);
+    const found = functions.map(({ name, body }) => ({ name, ...unbounded(body) }));
+    expect(found.filter(row => row.missing.length)).toEqual([]);
+    expect(found.find(row => row.name === 'apply_insurance_claim_change')!.statements).toBeGreaterThan(5);
+    expect(found.find(row => row.name === 'lease_claim_emails')!.statements).toBe(1);
   });
   it('numbers from 000001, and a submission refused after taking its number gives it back', async () => {
     const claim = await repository.create(draftOf(firm.orgId));
@@ -161,7 +158,7 @@ describe('the insurance claims migration', () => {
     for (const to of CLAIM_STATES.filter(state => state !== 'info_requested' && !CLAIM_MOVES.some(move => move.from === 'info_requested' && move.to === state))) {
       await expect(db.query('update public.insurance_claims set state = $2 where id = $1', [claim.id, to]), to).rejects.toThrow('does not move from');
     }
-    const other = await firmWith(client);
+    const other = await insuredFirm(client);
     for (const change of [`reported_at = '2027-01-14'`, 'reported_at = null', 'case_seq = case_seq + 1000', `case_number = 'ARCA-CLM-2027-999999'`,
       `created_by = '${randomUUID()}'`, `config_version = '2.0.0'`, `org_id = '${other.orgId}'`, `created_at = now()`]) {
       await expect(db.exec(`update public.insurance_claims set ${change} where id = '${claim.id}'`), change).rejects.toThrow('keeps its identity');
@@ -199,14 +196,14 @@ describe('the insurance claims migration', () => {
   it('ties a claim to a policy of its own organization only, and seals the report whole', async () => {
     const claim = await repository.create(draftOf(firm.orgId));
     const submit = (patch: object) => repository.apply({ claimId: claim.id, revision: 1, at, actor: insured, patch, moves: [{ to: 'submitted', by: 'actor', note: null }] });
-    await expect(submit({ ...sealOf(firm), policy_id: (await firmWith(client)).policyId })).rejects.toThrow('Unable to change the claim');
+    await expect(submit({ ...sealOf(firm), policy_id: (await insuredFirm(client)).policyId })).rejects.toThrow('Unable to change the claim');
     await expect(submit({ ...sealOf(firm), reporting_ends_on: null })).rejects.toThrow('Unable to change the claim');
     expect(await repository.get(claim.id)).toEqual(claim);
   });
 
   it('keeps an organization and an account as easy to close as they were', async () => {
     const webapp = new SupabaseWebappRepository(client);
-    const mine = await firmWith(client);
+    const mine = await insuredFirm(client);
     const person = randomUUID();
     await webapp.upsertProfile({ user_id: person, email: `${person}@firm.example`, full_name: null, last_org_id: null, created_at: at });
     await webapp.grantPlatformAdmin(person, null);
@@ -221,7 +218,7 @@ describe('the insurance claims migration', () => {
   });
   it('neither deletes an organization with a claim open nor lets a deleted one send another', async () => {
     const webapp = new SupabaseWebappRepository(client);
-    const mine = await firmWith(client);
+    const mine = await insuredFirm(client);
     const platform = { actor_kind: 'platform' as const, actor_user_id: lead.userId };
     const ask = async () => {
       const id = randomUUID();

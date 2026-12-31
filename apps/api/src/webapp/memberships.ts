@@ -36,7 +36,8 @@ export type MembershipDeps = {
 
 /**
  * Who belongs to an organization and with which role (DN-10 §4.3, DN-11, DN-13 §4.6, §5.4): the members, the invitations that let
- * someone in, their acceptance, role changes and removals.
+ * someone in, their acceptance, role changes and removals. Only inviting asks for paid access: a firm whose policy ended still has its
+ * claims (DN-15 §5), and must be able to take out whoever leaves.
  */
 export class MembershipService {
   private readonly appBaseUrl: string;
@@ -86,7 +87,7 @@ export class MembershipService {
   }
 
   async revokeInvitation(actor: AppUser, orgId: string, invitationId: string): Promise<void> {
-    const { org } = await this.deps.access.authorize(actor, orgId, 'members.invite', { payment: true });
+    const { org } = await this.deps.access.authorize(actor, orgId, 'members.invite', { payment: false });
     // Looked up among this organization's pending invitations only: another organization's id is not found.
     const id = asUuid(invitationId);
     const invitation = id && (await this.deps.invitations.listInvitations(org.id)).find(pending => pending.id === id);
@@ -128,7 +129,7 @@ export class MembershipService {
    * same call as the change, as removeMember does (D15). The audit row follows the write, as for every other change.
    */
   async setRole(actor: AppUser, orgId: string, targetUserId: string, role: Role): Promise<MemberView> {
-    const { org, role: actorRole } = await this.deps.access.authorize(actor, orgId, 'members.set_role', { payment: true });
+    const { org, role: actorRole } = await this.deps.access.authorize(actor, orgId, 'members.set_role', { payment: false });
     const target = await this.member(org.id, targetUserId);
     if (!canManageMember(actorRole, target.role, role)) throw fail('forbidden', 'Your role cannot give this role to this member');
     if (target.role !== role) {
@@ -143,7 +144,7 @@ export class MembershipService {
 
   /** Their actions go back to nobody in the same call that removes them, and stay so if they come back (DN-11 D15). */
   async removeMember(actor: AppUser, orgId: string, targetUserId: string): Promise<void> {
-    const { org, role: actorRole } = await this.deps.access.authorize(actor, orgId, 'members.remove', { payment: true });
+    const { org, role: actorRole } = await this.deps.access.authorize(actor, orgId, 'members.remove', { payment: false });
     const target = await this.member(org.id, targetUserId);
     if (!canManageMember(actorRole, target.role)) throw fail('forbidden', 'Your role cannot remove this member');
     // Two removals that race both find the member; only the one that removed them writes anything. The same step audits it and

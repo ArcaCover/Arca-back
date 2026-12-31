@@ -29,6 +29,9 @@ export type ClaimsConfig = {
   readonly documentsMax: number;
   readonly documentMaxBytes: number;
   readonly documentLinkSeconds: number;
+  /** Per organization, over 24 hours: each report takes a case number for good and mails whatever address it names. */
+  readonly draftsPerDay: number;
+  readonly reportsPerDay: number;
 };
 
 const VERSIONS: Readonly<Record<string, ClaimsConfig>> = Object.freeze({
@@ -37,6 +40,7 @@ const VERSIONS: Readonly<Record<string, ClaimsConfig>> = Object.freeze({
     humanContactBusinessDays: 1, coverageBusinessDays: 5, urgentCoverageHours: 24, statusUpdateBusinessDays: 10, infoDueBusinessDays: 10,
     reminderDays: Object.freeze([-2, 0, 3]), reminderHour: 9, businessDayEndsHour: 17,
     documentsMax: CLAIM_FILES_MAX, documentMaxBytes: CLAIM_FILE_MAX_BYTES, documentLinkSeconds: 300,
+    draftsPerDay: 30, reportsPerDay: 30,
   }),
 });
 /** The one new claims are opened with. */

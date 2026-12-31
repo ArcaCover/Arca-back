@@ -4,7 +4,7 @@ import { ClaimNoticeList, EMPTY_FNOL } from '@arca/contracts';
 import { ClaimMessenger, joinMessages } from '../../src/claims/messenger.js';
 import { CLAIMS_CONFIG } from '../../src/claims/config.js';
 import type { ClaimMessages, ClaimRecord } from '../../src/claims/types.js';
-import { claimsHarness, NOW, type ClaimsHarness, type Firm } from '../fixtures/claims.js';
+import { claimsHarness, NOW, type ClaimsHarness, type Firm, type Person } from '../fixtures/claims.js';
 
 // Who is told of a claim (spec §5, DN-15 §8), and the bell each person reads.
 const claimOf = (firm: Firm, contact = 'dana@elsewhere.example', change: Partial<ClaimRecord> = {}) => ({ id: randomUUID(), org_id: firm.orgId,
@@ -137,6 +137,24 @@ describe('the bell', () => {
     expect((await h.call('POST', '/notifications/read', firm.owner.token, { upTo: '2027-01-15T15:00:00Z' })).status).toBe(204);
     expect((await h.call('GET', '/notifications', firm.owner.token)).body).toMatchObject({ unread: 1,
       notices: [{ kind: 'info_requested', read: false }, { kind: 'claim_received', read: true }] });
+  });
+
+  it('forgets a firm for who left it, and ARCA for who lost the role, though an old notice can still be marked', async () => {
+    const h = claimsHarness(), firm = await h.firm(), claim = await filed(h, firm);
+    const handler = await h.staff('handler@arca.example', 'claims_handler');
+    await h.repository.setSettings(firm.orgId, { notify_admins: true });
+    await h.repository.enqueue(claim.id, joinMessages(await messenger(h).toFirm(claim, 'claim_received', 'sent'),
+      await messenger(h).toRole('claims_handler', claim, 'claim_queued', 'sent')), h.at());
+    const bell = async (who: Person) => (await h.call('GET', '/notifications', who.token)).body as ClaimNoticeList;
+    const { notices: [told] } = await bell(firm.admin);
+    expect([(await bell(firm.admin)).unread, (await bell(handler)).unread]).toEqual([1, 1]);
+    expect((await h.call('DELETE', `/orgs/${firm.orgId}/members/${firm.admin.user.userId}`, firm.owner.token)).status).toBe(204);
+    await h.repository.revokeOpsRole(handler.user.userId, 'claims_handler', { actor: { actor_kind: 'system', actor_user_id: null }, at: h.at() });
+    for (const who of [firm.admin, handler]) expect(await bell(who)).toEqual({ unread: 0, notices: [] });
+    expect((await h.call('POST', '/notifications/read', firm.admin.token, { ids: [told!.id] })).status).toBe(204);
+    expect((await bell(firm.owner)).unread).toBe(1);
+    await h.webapp.markOrganizationDeleted(firm.orgId, h.at());
+    expect(await bell(firm.owner)).toEqual({ unread: 0, notices: [] });
   });
 
   it('counts the unread it does not list', async () => {

@@ -11,7 +11,8 @@ import { webappRoutes } from '../../src/webapp/routes.js';
 import { composeWebapp } from '../../src/webapp/services.js';
 import { claimsHarness, fullReport, type ClaimsHarness, type Firm, type Person } from '../fixtures/claims.js';
 
-// What an insurance claim changes around it (DN-15 §4, §5): the deletion of its organization, and the account of who works it at ARCA.
+// What an insurance claim changes around it (DN-15 §4, §5): the deletion of its organization, who belongs to it, /me, and the account of who
+// works it at ARCA.
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -128,6 +129,49 @@ describe('deleting an organization with claims', () => {
     const off = composeWebapp({ ...h.services.deps, claims: undefined });
     const { id } = await off.organizations.requestDeletion(firm.owner.user, firm.orgId, 'Closing the firm');
     expect(await off.admin.reviewDeletion((await platformAdmin(h)).user, id, 'approve')).toMatchObject({ status: 'approved' });
+  });
+});
+
+describe('the people of a firm that pays for nothing any more', () => {
+  it('are listed, demoted, removed and uninvited, so whoever left reads no claim; inviting is still paid', async () => {
+    const h = claimsHarness();
+    const firm = await h.firm();
+    const { id } = await circumstance(h, firm);
+    const org = `/orgs/${firm.orgId}`;
+    const invitationId = randomUUID();
+    await h.webapp.createInvitation({ id: invitationId, org_id: firm.orgId, email: 'late@firm.example', role: 'admin', token_hash: 'a'.repeat(64),
+      invited_by: firm.owner.user.userId, expires_at: '2027-01-20T15:00:00.000Z', accepted_at: null, revoked_at: null, created_at: h.at() });
+    expect(await h.call('POST', `${org}/invitations`, firm.owner.token, { email: 'new@firm.example', role: 'member' }))
+      .toMatchObject({ status: 402, body: { error: 'payment_required' } });
+    expect((await h.call('GET', `${org}/claims/${id}`, firm.admin.token)).body).toMatchObject({ access: 'full' });
+
+    const listed = await h.call('GET', `${org}/members`, firm.owner.token);
+    expect(listed).toMatchObject({ status: 200, body: { invitations: [{ id: invitationId }] } });
+    expect(listed.body.members).toHaveLength(4);
+    const admin = `${org}/members/${firm.admin.user.userId}`;
+    expect(await h.call('PATCH', admin, firm.owner.token, { role: 'viewer' })).toMatchObject({ status: 200, body: { role: 'viewer' } });
+    expect((await h.call('GET', `${org}/claims/${id}`, firm.admin.token)).body).toMatchObject({ access: 'status' });
+    expect((await h.call('DELETE', admin, firm.owner.token)).status).toBe(204);
+    expect((await h.call('GET', `${org}/claims/${id}`, firm.admin.token)).status).toBe(404);
+    expect((await h.call('DELETE', `${org}/invitations/${invitationId}`, firm.owner.token)).status).toBe(204);
+    expect((await h.call('GET', `${org}/members`, firm.owner.token)).body.invitations).toEqual([]);
+  });
+});
+
+describe('/me while the store of claims does not answer', () => {
+  it('still answers, without the roles, and logs only the name of the error', async () => {
+    const h = claimsHarness();
+    const lead = await h.staff('lead@arca.example', 'claims_lead');
+    const { owner, orgId } = await h.firm();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(h.repository, 'opsRoles').mockRejectedValue(new Error('no table arca_ops_roles for lead@arca.example'));
+    const firm = await h.call('GET', '/me', owner.token);
+    expect(firm).toMatchObject({ status: 200, body: { organizations: [{ id: orgId }], claimsEnabled: true } });
+    const staff = await h.call('GET', '/me', lead.token);
+    expect(staff).toMatchObject({ status: 200, body: { claimsEnabled: true } });
+    expect(staff.body).not.toHaveProperty('opsRoles');
+    expect(logged.mock.calls.flat().join(' ')).toBe(`[claims] ops roles of ${owner.user.userId} unavailable (Error) `
+      + `[claims] ops roles of ${lead.user.userId} unavailable (Error)`);
   });
 });
 

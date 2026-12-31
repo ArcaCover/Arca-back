@@ -132,6 +132,7 @@ insert into public.insurance_claim_transitions (from_state, to_state, actor_type
   ('denied', 'triage', 'insured', null, false),
   ('closed', 'reopened', 'operations', 'lead', true),
   ('resolved', 'reopened', 'operations', 'lead', true),
+  ('denied', 'reopened', 'operations', 'lead', true),
   ('reopened', 'triage', 'system', null, false),
   ('draft', 'withdrawn', 'insured', null, false),
   ('circumstance_noted', 'withdrawn', 'insured', null, false),
@@ -393,11 +394,12 @@ begin
 end;
 $$;
 
+-- One whose file was purged from an old draft is no longer there to send.
 create function public.claim_has_demand_document(p_claim_id uuid) returns boolean
 language sql stable
 set search_path = pg_catalog, public
 as $$
-  select exists (select 1 from public.insurance_claim_documents where claim_id = p_claim_id and purpose = 'demand');
+  select exists (select 1 from public.insurance_claim_documents where claim_id = p_claim_id and purpose = 'demand' and purged_at is null);
 $$;
 
 create function public.claim_info_request_json(p_request public.insurance_claim_info_requests) returns jsonb
@@ -549,12 +551,17 @@ begin
       -- Held until this transaction ends, so approving the deletion of the organization waits for the claim and then sees it.
       perform 1 from public.organizations where id = v_claim.org_id and deleted_at is null for share;
       perform public.require_claim_rule(found, 'The organization was deleted');
-      update public.insurance_claim_counter set last = last + 1 returning last into v_claim.case_seq;
+      -- Supabase refuses, from its Data API, an UPDATE with no WHERE, even one of a single row.
+      update public.insurance_claim_counter set last = last + 1 where only_row returning last into v_claim.case_seq;
       v_claim.case_number := format('ARCA-CLM-%s-%s', to_char(v_at at time zone 'America/New_York', 'YYYY'),
         lpad(v_claim.case_seq::text, greatest(6, length(v_claim.case_seq::text)), '0'));
       v_claim.reported_at := v_at;
     elsif v_state = 'circumstance_noted' and v_to = 'submitted' then
       perform public.require_claim_rule(public.claim_has_demand_document(v_claim.id), 'The demand has no document');
+    elsif v_to = 'reopened' then
+      -- As when it was sent: a deleted organization can answer nothing, so none of its claims opens again.
+      perform 1 from public.organizations where id = v_claim.org_id and deleted_at is null for share;
+      perform public.require_claim_rule(found, 'The organization was deleted');
     end if;
     insert into public.claim_transition_log (claim_id, from_state, to_state, actor_type, actor_id, at, note, proposed_by, approved_by)
     values (v_claim.id, v_state, v_to, v_mover, case when v_mover <> 'system' then v_user end, v_at, v_move->>'note',
@@ -604,7 +611,9 @@ begin
 end;
 $$;
 
--- The claim is locked while its documents are counted, so two uploads at once cannot both be the last one.
+-- The claim is locked while its documents are counted, so two uploads at once cannot both be the last one. Of a demand, the firm's files of
+-- its report, the firm's since it was sent and ARCA's count apart; p_limit is that of the set this document joins. In a request, one more
+-- file of an item leaves a place for each document still missing: nothing sent can be taken back to make room.
 create function public.add_insurance_claim_document(p_document jsonb, p_limit integer) returns jsonb
 language plpgsql
 security definer
@@ -618,13 +627,19 @@ declare
 begin
   if v_document.purpose = 'demand' then
     perform public.require_claim_rule(v_document.item_id is null and v_claim.state not in ('withdrawn', 'closed'), 'This claim takes no demand document now');
-    select count(*) into v_count from public.insurance_claim_documents where claim_id = v_claim.id and purpose = 'demand';
+    select count(*) into v_count from public.insurance_claim_documents where claim_id = v_claim.id and purpose = 'demand'
+      and uploaded_by_type = v_document.uploaded_by_type
+      and (uploaded_by_type = 'operations' or v_claim.reported_at is null or uploaded_at > v_claim.reported_at);
   else
     select r.id into v_request from public.insurance_claim_info_requests r join public.insurance_claim_info_items i on i.request_id = r.id
     where r.claim_id = v_claim.id and r.status = 'open' and i.id = v_document.item_id and i.kind = 'document';
     perform public.require_claim_rule(found, 'Nothing asks for this document');
     select count(*) into v_count from public.insurance_claim_documents d join public.insurance_claim_info_items i on i.id = d.item_id
     where i.request_id = v_request;
+    if exists (select 1 from public.insurance_claim_documents where item_id = v_document.item_id) then
+      select v_count + count(*) into v_count from public.insurance_claim_info_items i where i.request_id = v_request and i.kind = 'document'
+        and not exists (select 1 from public.insurance_claim_documents d where d.item_id = i.id);
+    end if;
   end if;
   if v_count >= p_limit then raise exception 'webapp_conflict:claim_document_limit' using errcode = 'P0001'; end if;
   insert into public.insurance_claim_documents (id, claim_id, purpose, item_id, name, content_type, size_bytes, object_path, uploaded_at,
@@ -797,28 +812,41 @@ as $$
   from public.insurance_claim_info_requests r where r.status = 'open';
 $$;
 
+-- The period runs from the later of two ends, the claim's and its policy's; in a draft, from the last time somebody wrote it or added a file.
 create function public.claim_documents_to_purge(p_before timestamptz, p_limit integer) returns jsonb
 language sql stable
 security definer
 set search_path = pg_catalog, public
 as $$
-  select coalesce(jsonb_agg(jsonb_build_object('document', to_jsonb(d), 'claim', to_jsonb(c)) order by c.closed_at, d.uploaded_at, d.seq), '[]'::jsonb)
-  from (select due.id from public.insurance_claim_documents due join public.insurance_claims closed on closed.id = due.claim_id
-    where due.purged_at is null and closed.state in ('closed', 'withdrawn') and closed.closed_at < p_before
-    order by closed.closed_at, due.uploaded_at, due.seq limit p_limit) page
+  select coalesce(jsonb_agg(jsonb_build_object('document', to_jsonb(d), 'claim', to_jsonb(c)) order by page.ended_at, d.uploaded_at, d.seq), '[]'::jsonb)
+  from (select due.id, coalesce(ended.closed_at, ended.updated_at) as ended_at
+    from public.insurance_claim_documents due join public.insurance_claims ended on ended.id = due.claim_id
+    where due.purged_at is null and case when ended.state = 'draft'
+      then ended.updated_at < p_before and not exists (select 1 from public.insurance_claim_documents late
+        where late.claim_id = ended.id and late.uploaded_at >= p_before)
+      else ended.state in ('closed', 'withdrawn') and ended.closed_at < p_before
+        and (ended.policy_effective_to is null or ended.policy_effective_to < (p_before at time zone 'America/New_York')::date) end
+    order by ended_at, due.uploaded_at, due.seq limit p_limit) page
   join public.insurance_claim_documents d on d.id = page.id join public.insurance_claims c on c.id = d.claim_id;
 $$;
 
+-- Only what the person may still see: a firm's while they belong to it and it is not deleted, ARCA's while they handle claims or lead them.
 create function public.list_claim_notices(p_user_id uuid, p_limit integer) returns jsonb
 language sql stable
 security definer
 set search_path = pg_catalog, public
 as $$
+  with seen as (
+    select n.* from public.claim_notifications n where n.user_id = p_user_id and case when n.org_id is null
+      then exists (select 1 from public.arca_ops_roles r where r.user_id = p_user_id and r.role in ('claims_handler', 'claims_lead'))
+      else exists (select 1 from public.memberships m join public.organizations o on o.id = m.org_id
+        where m.user_id = p_user_id and m.org_id = n.org_id and o.deleted_at is null) end
+  )
   select jsonb_build_object(
-    'unread', (select count(*) from public.claim_notifications where user_id = p_user_id and read_at is null),
+    'unread', (select count(*) from seen where read_at is null),
     'notices', coalesce((select jsonb_agg(to_jsonb(page) order by page.created_at desc, page.id desc) from (
-      select n.*, c.case_number from public.claim_notifications n join public.insurance_claims c on c.id = n.claim_id
-      where n.user_id = p_user_id order by n.created_at desc, n.id desc limit p_limit) page), '[]'::jsonb));
+      select s.*, c.case_number from seen s join public.insurance_claims c on c.id = s.claim_id
+      order by s.created_at desc, s.id desc limit p_limit) page), '[]'::jsonb));
 $$;
 
 -- Row Level Security and grants ----------------------------------------------------------------------------------------------

@@ -211,17 +211,17 @@ describe('compose: the webapp providers', () => {
     headers: { 'Content-Type': 'application/json', [DEBUG_REQUEST_HEADER]: '1' } });
 
   /** A Supabase project of the test's own: its key set and the access tokens it would issue. */
-  async function supabaseProject() {
+  async function supabaseProject(origin = 'https://x.supabase.co') {
     const { publicKey, privateKey } = await generateKeyPair('ES256');
     const keys: unknown[] = [{ ...(await exportJWK(publicKey)), kid: 'key-1', alg: 'ES256', use: 'sig' }];
     const state = { keys, fail: false };
     const fetchJwks = vi.fn(async (url: URL) => {
       if (state.fail) throw new Error('connect ECONNREFUSED');
-      expect(url.href).toBe('https://x.supabase.co/auth/v1/.well-known/jwks.json');
+      expect(url.href).toBe(`${origin}/auth/v1/.well-known/jwks.json`);
       return { keys: state.keys };
     });
     const accessToken = (email = 'owner@firm.com') => new SignJWT({ email, role: 'authenticated', aal: 'aal1' })
-      .setProtectedHeader({ alg: 'ES256', kid: 'key-1' }).setIssuer('https://x.supabase.co/auth/v1').setAudience('authenticated')
+      .setProtectedHeader({ alg: 'ES256', kid: 'key-1' }).setIssuer(`${origin}/auth/v1`).setAudience('authenticated')
       .setSubject(USER_ID).setIssuedAt().setExpirationTime('1h').sign(privateKey);
     return { state, fetchJwks, accessToken };
   }
@@ -541,20 +541,25 @@ describe('compose: the webapp providers', () => {
   });
 
   it('starts insurance claims only with their store and a private bucket, and runs their timer only when they are on', async () => {
-    const project = await supabaseProject();
-    const { seam } = adapters(project);
-    const on = loadEnv({ ...realLiveDebug, CLAIMS_ENABLED: 'true' });
+    // Claims with the real providers run on a local Supabase only.
+    const SUPABASE_URL = 'http://127.0.0.1:54321';
+    const { seam } = adapters(await supabaseProject(SUPABASE_URL));
+    const on = loadEnv({ ...realLiveDebug, SUPABASE_URL, CLAIMS_ENABLED: 'true' });
     const claims = () => new InMemoryClaimsRepository(new InMemoryWebappRepository(DEFAULT_PLANS));
     const files = new MemoryDocumentStore({ linkBaseUrl: 'http://localhost:8080/files' });
     await expect(compose(on, undefined, { ...seam, claims, claimDocuments: undefined })).rejects.toThrow(/the claims store and its files/);
     const bucketIsPublic = Object.assign(new MemoryDocumentStore({ linkBaseUrl: 'http://localhost:8080/files' }),
       { assertPrivate: async () => { throw new Error('The bucket is public'); } });
     await expect(compose(on, undefined, { ...seam, claims, claimDocuments: () => bucketIsPublic })).rejects.toThrow('The bucket is public');
+    // The migration not applied yet: said at start, not found out by whoever signs in.
+    const noTables = () => Object.assign(claims(), { opsRoles: async () => { throw new Error('Unable to read the ops roles'); } });
+    await expect(compose(on, undefined, { ...seam, claims: noTables, claimDocuments: () => files }))
+      .rejects.toThrow(/cannot read the claims tables \(Unable to read the ops roles\).*npm run db:push.*CLAIMS_ENABLED=false/);
     const started = await compose(on, undefined, { ...seam, claims, claimDocuments: () => files });
     expect(started.banner).toContain(' claims=on');
     expect(started.sweepClaims).not.toBeNull();
     // Off, which is the default of a real webapp, nothing of claims is built or asked for.
-    const off = await compose(loadEnv(realLiveDebug), undefined, { ...seam, claims: undefined, claimDocuments: undefined });
+    const off = await compose(loadEnv({ ...realLiveDebug, SUPABASE_URL }), undefined, { ...seam, claims: undefined, claimDocuments: undefined });
     expect(off.banner).not.toContain('claims=');
     expect(off.sweepClaims).toBeNull();
     // What ships has both.

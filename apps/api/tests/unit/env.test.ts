@@ -387,12 +387,34 @@ describe('BINDING_ENABLED', () => {
 });
 
 describe('CLAIMS_ENABLED', () => {
+  const liveKeys = { APIFY_API_TOKEN: 'test', OPENAI_API_KEY: 'sk-test' };
   const value = (file: string) => /^CLAIMS_ENABLED=(.*)$/m.exec(readFileSync(new URL(`../../../../deploy/${file}`, import.meta.url), 'utf8'))?.[1];
   it('is on with the simulated webapp unless told otherwise, and never without a webapp', () => {
     expect(loadEnv({ ...base, ARCA_MODE: 'mock' }).claimsEnabled).toBe(true);
     expect(loadEnv({ ...base, ARCA_MODE: 'mock', CLAIMS_ENABLED: 'false' }).claimsEnabled).toBe(false);
     expect(loadEnv({ ...base, SOURCE_MODE: 'mock', STORAGE_BACKEND: 'memory', CLAIMS_ENABLED: 'true' }).claimsEnabled).toBe(false);
     expect(() => loadEnv({ ...base, ARCA_MODE: 'mock', CLAIMS_ENABLED: 'yes' })).toThrow();
+  });
+  // The timer and the emails of a laptop would act on the firms' real claims, and mark as sent what nobody received.
+  it('with the real providers outside production needs a local Supabase', () => {
+    const real = { ...base, ...database, ...liveKeys, ARCA_MODE: 'live-debug', WEBAPP_PROVIDERS: 'real', STRIPE_SECRET_KEY: 'rk_test_fixture',
+      STRIPE_WEBHOOK_SECRET: 'whsec_fixture' };
+    for (const SUPABASE_URL of [database.SUPABASE_URL, 'https://localhost.supabase.co', 'http://pilot-rest:8000']) {
+      expect(() => loadEnv({ ...real, SUPABASE_URL, CLAIMS_ENABLED: 'true' }), SUPABASE_URL).toThrow(/claims need a local Supabase in live-debug/i);
+      expect(loadEnv({ ...real, SUPABASE_URL }).claimsEnabled).toBe(false);
+    }
+    for (const SUPABASE_URL of ['http://127.0.0.1:54321', 'http://localhost:54321', 'http://[::1]:54321']) {
+      expect(loadEnv({ ...real, SUPABASE_URL, CLAIMS_ENABLED: 'true' }), SUPABASE_URL).toMatchObject({ claimsEnabled: true, webapp: 'real' });
+    }
+  });
+  it('starts on a remote database in production, and in pilot, whose claims stay in memory', () => {
+    const production = { ...base, ...database, ...liveKeys, WEBAPP_ENABLED: 'true', STRIPE_SECRET_KEY: 'rk_live_fixture', STRIPE_WEBHOOK_SECRET: 'whsec_fixture',
+      APP_BASE_URL: 'https://arcacover.com', EMAIL_FROM: 'no-reply@arcacover.com' };
+    expect(loadEnv({ ...production, CLAIMS_ENABLED: 'true' })).toMatchObject({ mode: 'production', claimsEnabled: true });
+    const file = readFileSync(new URL('../../../../deploy/pilot/pilot.env', import.meta.url), 'utf8');
+    const pilot = Object.fromEntries([...file.matchAll(/^([A-Z_]+)=(.*)$/gm)].map(([, name, set]) => [name, set]));
+    expect(loadEnv({ ...pilot, ...liveKeys, SESSION_TOKEN_SECRET: base.SESSION_TOKEN_SECRET, SUPABASE_URL: 'http://pilot-rest:8000',
+      SUPABASE_SECRET_KEY: 'jwt', PILOT_ACCESS_TOKEN: 'x'.repeat(32) })).toMatchObject({ webapp: 'simulated', claimsEnabled: true });
   });
   it('is said out loud by both deployments, and neither purges a file yet', () => {
     expect(value('production.env')).toBe('false');

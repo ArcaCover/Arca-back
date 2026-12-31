@@ -185,6 +185,7 @@ export function createDebugTools(options: {
         webapp?.authAdmin?.clear();
         webapp?.claims?.clear();
         webapp?.services.claims?.documents.clearLimits();
+        webapp?.services.claims?.firm.clearLimits();
         await webapp?.claimsFirm?.();
         if (options.mode === 'mock') {
           scans.overlay.clear();

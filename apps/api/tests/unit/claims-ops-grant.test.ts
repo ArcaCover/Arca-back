@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isEntryPoint } from '../../src/claims/command-cli.js';
 import { InMemoryClaimsRepository } from '../../src/claims/in-memory.js';
 import { OpsGrantError, opsGrant, parseOpsRoleArgs } from '../../src/claims/ops-grant.js';
+import { opsRoleCommand } from '../../src/claims/ops-role-cli.js';
+import { storageBucketCommand } from '../../src/claims/storage-bucket-cli.js';
 import { InMemoryWebappRepository } from '../../src/webapp/in-memory.js';
 import { DEFAULT_PLANS } from '../../src/webapp/plans.js';
 
@@ -76,6 +81,37 @@ describe('ops:role', () => {
     for (const argv of [[], [EMAIL], ['claims_lead'], ['claims_lead', EMAIL], [EMAIL, 'owner'], [EMAIL, 'Claims_Lead'],
       [EMAIL, 'claims_lead', 'underwriter'], [EMAIL, 'claims_lead', '--force'], [EMAIL, '--revoke']]) {
       expect(() => parseOpsRoleArgs(argv), argv.join(' ')).toThrow('Usage: npm run ops:role');
+    }
+  });
+});
+
+// The production image has neither tsx nor the scripts, so both commands live in src, where the build compiles them.
+describe('the commands of claims', () => {
+  afterEach(() => { process.exitCode = undefined; vi.restoreAllMocks(); });
+
+  it('run only as the file given to node: imported here, neither did', () => {
+    const cli = new URL('../../src/claims/ops-role-cli.ts', import.meta.url);
+    expect(isEntryPoint(cli.href, fileURLToPath(cli))).toBe(true);
+    for (const entry of [fileURLToPath(import.meta.url), 'no-such-file.js', undefined, process.argv[1]]) expect(isEntryPoint(cli.href, entry)).toBe(false);
+    expect(process.exitCode).toBeUndefined();
+  });
+  it('say what is wrong with their arguments and exit with 1, before asking for a database', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined), log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    for (const [command, argv, usage] of [[opsRoleCommand, [EMAIL, 'owner'], 'Usage: npm run ops:role'],
+      [storageBucketCommand, ['--aply'], 'Usage: npm run storage:bucket']] as const) {
+      process.exitCode = undefined;
+      await command(argv);
+      expect(process.exitCode).toBe(1);
+      expect(error.mock.lastCall![0]).toContain(usage);
+    }
+    expect(log).not.toHaveBeenCalled();
+  });
+  it('are what the npm scripts call, and what the runbook runs in the container', () => {
+    const read = (path: string) => readFileSync(new URL(`../../../../${path}`, import.meta.url), 'utf8');
+    const runbook = read('docs/deployment/AWS_DEMO_RUNBOOK.md');
+    for (const name of ['ops-role', 'storage-bucket']) {
+      expect(read(`apps/api/scripts/${name}.ts`)).toContain(`from '../src/claims/${name}-cli.js'`);
+      expect(runbook).toMatch(new RegExp(`exec -T api \\\\\\s+node apps/api/dist/claims/${name}-cli\\.js`));
     }
   });
 });

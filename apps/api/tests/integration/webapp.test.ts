@@ -378,14 +378,21 @@ describe('the webapp API in mock', () => {
     const { owner, org } = await s.ownedOrg(OWNER, { paid: false });
     // Paying is how an organization gets in, and asking for its deletion needs no payment either (DN-10 §4.4). Renaming it and
     // reading its activity need none (DN-11 D5, D6): the owner keeps their trail unpaid. Nor does reading its policies: an expired
-    // policy is still the firm's document.
-    const exempt = new Set([`GET /orgs/${org.id}`, `PATCH /orgs/${org.id}`, `GET /orgs/${org.id}/billing`, `POST /orgs/${org.id}/billing/checkout`,
+    // policy is still the firm's document. Nor does taking someone out, or down a role: whoever left would keep reading, and could
+    // withdraw, the claims an unpaid firm may still report (DN-15 §5). Inviting is paid.
+    const invitationId = crypto.randomUUID();
+    const exempt = new Set([`GET /orgs/${org.id}/members`, `PATCH /orgs/${org.id}/members/${owner.user.userId}`,
+      `DELETE /orgs/${org.id}/members/${owner.user.userId}`, `DELETE /orgs/${org.id}/invitations/${invitationId}`,
+      `GET /orgs/${org.id}`, `PATCH /orgs/${org.id}`, `GET /orgs/${org.id}/billing`, `POST /orgs/${org.id}/billing/checkout`,
       `POST /orgs/${org.id}/billing/portal`, `POST /orgs/${org.id}/billing/sync`, `POST /orgs/${org.id}/deletion-request`,
       `GET /orgs/${org.id}/activity`, `GET /orgs/${org.id}/policies`, `POST /orgs/${org.id}/analyses`]);
     // The return from a checkout reaches the session lookup: one that is not this organization's is not found, never a 402.
     // Attaching an analysis reads the claim first, because an unpaid organization may attach the quote it buys: an unknown claim is 410.
-    const answers: Record<string, number> = { [`POST /orgs/${org.id}/billing/sync`]: 404, [`POST /orgs/${org.id}/analyses`]: 410 };
-    const routes = orgRoutes({ orgId: org.id, memberId: owner.user.userId, invitationId: crypto.randomUUID(),
+    // The only owner neither steps down nor leaves (409), and there is no such invitation.
+    const answers: Record<string, number> = { [`POST /orgs/${org.id}/billing/sync`]: 404, [`POST /orgs/${org.id}/analyses`]: 410,
+      [`PATCH /orgs/${org.id}/members/${owner.user.userId}`]: 409, [`DELETE /orgs/${org.id}/members/${owner.user.userId}`]: 409,
+      [`DELETE /orgs/${org.id}/invitations/${invitationId}`]: 404 };
+    const routes = orgRoutes({ orgId: org.id, memberId: owner.user.userId, invitationId,
       actionKey: `c.${crypto.randomUUID()}` });
     expect(routes.filter(([method, path]) => exempt.has(`${method} ${path}`))).toHaveLength(exempt.size);
     for (const [method, path, body] of routes.filter(([method, path]) => !exempt.has(`${method} ${path}`))) {

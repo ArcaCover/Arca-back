@@ -161,7 +161,7 @@ describe('the targets of ARCA', () => {
     expect(await w.bell(late, 'target_missed')).toHaveLength(1);
   });
 
-  it('do not run while ARCA waits for the firm, and move by the wait', async () => {
+  it('do not run while ARCA waits for the firm, and go on with the days that were left', async () => {
     const w = await world(), { h } = w;
     const asked = await w.move(await w.assign(await w.filed(), w.handler), ['info_requested'], { openRequest: w.request('2027-03-15') });
     h.setNow('2027-02-14T15:00:00.000Z');
@@ -246,7 +246,7 @@ describe('a run', () => {
     expect(await w.run()).toMatchObject({ closed: 1, failed: 0 });
   });
 
-  it('removes the files of a claim closed longer ago than the retention period, keeps their rows, and none without a period', async () => {
+  it('removes the files once the claim and its policy ended longer ago than the retention period, keeps their rows, and none without a period', async () => {
     for (const retentionDays of [90, null]) {
       const w = await world({ retentionDays }), { h } = w;
       const denied = await w.decided(await w.filed(), 'denied');
@@ -254,15 +254,30 @@ describe('a run', () => {
       h.setNow('2027-02-15T15:00:00.000Z');
       // Closed in this very run: its period only starts.
       expect(await w.run()).toMatchObject({ closed: 1, purged: 0 });
-      h.setNow('2027-05-16T14:00:00.000Z');
-      expect((await w.run()).purged).toBe(0);
+      // Closed long enough ago, but its policy runs to 2027-12-03 and only then its period starts.
+      for (const day of ['2027-05-17', '2028-03-02']) {
+        h.setNow(`${day}T15:00:00.000Z`);
+        expect((await w.run()).purged).toBe(0);
+      }
       expect(h.documents.size).toBe(1);
-      h.setNow('2027-05-17T15:00:00.000Z');
+      h.setNow('2028-03-03T15:00:00.000Z');
       expect((await w.run()).purged).toBe(retentionDays ? 1 : 0);
       expect((await w.run()).purged).toBe(0);
       expect(h.documents.size).toBe(retentionDays ? 0 : 1);
       expect((await h.repository.bundle(denied.id))!.documents).toMatchObject([{ name: 'demand.pdf', purged_at: retentionDays ? h.at() : null }]);
     }
+  });
+
+  it('removes the files of a report never sent, longer after its last change than the period', async () => {
+    const w = await world({ retentionDays: 90 }), { h } = w;
+    const created = await h.call('POST', `/orgs/${w.firm.orgId}/claims`, w.firm.owner.token);
+    expect(created.status).toBe(201);
+    await h.attach(created.body.id, w.firm.owner);
+    h.advance(90 * 86_400_000);
+    expect((await w.run()).purged).toBe(0);
+    h.advance(1);
+    expect((await w.run()).purged).toBe(1);
+    expect(h.documents.size).toBe(0);
   });
 
   it('purges at its own time, and still sends the emails when that or the claims fail', async () => {
