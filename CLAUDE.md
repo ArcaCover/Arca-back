@@ -177,6 +177,20 @@ de mock. En `false`, el motor no manda `paymentOptions` y `POST /assessment/:id/
 **Ventana de reevaluación:** un `declined` bloquea el dominio en `POST /scan` (`409 reassessment_locked`, con
 `availableFrom`) durante los `reassessAfterDays` de su resultado. Migración `20261203000001_reassessment_window.sql`.
 
+### Siniestros (DN-15)
+
+Una organización con póliza emitida reporta y Arca gestiona el caso (`apps/api/src/claims/`, diseño en
+`docs/design-notes/DN-15-siniestros.md`). En producción desde el 2026-12-31 (`CLAIMS_ENABLED=true`).
+
+- "Claim" a secas en este repo es el ticket que guarda un scan (`POST /claims`). Un siniestro es `insurance_claim*`
+- Toda escritura es una función de la base que valida movimiento, rol y revisión, y guarda el cambio con su registro y sus avisos
+  en una transacción. La versión en memoria (`in-memory.ts`) cumple las mismas reglas: cambio en una, cambio en la otra
+- Permisos de Arca: `claims_handler`, `claims_lead` y `underwriter`, con `ops:role` (runbook §10). Ser admin de la plataforma no
+  basta para decidir
+- Nada interno llega a la firma: ni notas, ni reservas, ni propuestas
+- Documentos en el bucket **privado** `claim-documents`. Sin `CLAIMS_RETENTION_DAYS` no se borra ninguno
+- En pilot, los casos viven en memoria: se pierden con cada deploy
+
 ---
 
 ## 7. Reglas de contenido

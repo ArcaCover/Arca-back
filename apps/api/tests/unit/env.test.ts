@@ -416,8 +416,8 @@ describe('CLAIMS_ENABLED', () => {
     expect(loadEnv({ ...pilot, ...liveKeys, SESSION_TOKEN_SECRET: base.SESSION_TOKEN_SECRET, SUPABASE_URL: 'http://pilot-rest:8000',
       SUPABASE_SECRET_KEY: 'jwt', PILOT_ACCESS_TOKEN: 'x'.repeat(32) })).toMatchObject({ webapp: 'simulated', claimsEnabled: true });
   });
-  it('is said out loud by both deployments, and neither purges a file yet', () => {
-    expect(value('production.env')).toBe('false');
+  it('is on in both deployments, and neither purges a file yet', () => {
+    expect(value('production.env')).toBe('true');
     expect(value('pilot/pilot.env')).toBe('true');
     expect(loadEnv({ ...base, ARCA_MODE: 'mock' }).CLAIMS_RETENTION_DAYS).toBeUndefined();
   });
