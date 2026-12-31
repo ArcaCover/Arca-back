@@ -6,6 +6,7 @@ import { underwriting } from '@arca/questions';
 import type { AssessmentRecord, AssessmentRepository } from '../assessment/repository.js';
 import { isPurchasableQuote, toPolicy } from '../assessment/service.js';
 import { verifySessionToken } from '../auth/session-token.js';
+import type { ClaimsRepository } from '../claims/types.js';
 import type { ScanRecord, ScanRepository } from '../repositories/types.js';
 import { actorKindOf, changeOf, type AuditNames } from './audit-names.js';
 import type { AuditTrail } from './audit-trail.js';
@@ -68,6 +69,8 @@ export type OrganizationDeps = {
   auditNames: AuditNames;
   scans: Pick<ScanRepository, 'get'>;
   assessments: Pick<AssessmentRepository, 'getByScan' | 'issuedPolicies'>;
+  /** Whether an insurance claim is open. Present exactly when insurance claims are on. */
+  insuranceClaims?: Pick<ClaimsRepository, 'hasOpenClaim'>;
   sessionSecret: string;
   /** False for a scan that lives only in memory (an injected fault, DN-09 §5.5): it can never be claimed. */
   isDurableScan?: (scanId: string) => boolean;
@@ -189,11 +192,23 @@ export class OrganizationService {
   /** Only a request: nothing changes until an ARCA person reviews it, and access stays meanwhile (DN-10 §4.5). */
   async requestDeletion(actor: AppUser, orgId: string, reason: string): Promise<DeletionRequestView> {
     const { org } = await this.deps.access.authorize(actor, orgId, 'org.request_deletion', { payment: false });
+    await this.requireNoOpenClaim(org.id);
     const request: DeletionRequestRecord = { id: randomUUID(), org_id: org.id, requested_by: actor.userId, reason, status: 'pending',
       reviewed_by: null, reviewed_at: null, review_note: null, created_at: this.timestamp() };
     await orConflict(this.deps.deletions.createDeletionRequest(request));
     await this.deps.audit.record(actor.userId, org.id, 'org.deletion_requested', request.id, { reason }, 'member');
     return deletionView(request);
+  }
+
+  /**
+   * An organization with an insurance claim open is not deleted (DN-15 §4), nor may it be asked: a deleted one answers 410 to its
+   * members, who could no longer follow the claim. A circumstance is open too, until the firm withdraws it. If the store of claims
+   * does not answer, its error stops the deletion.
+   */
+  async requireNoOpenClaim(orgId: string): Promise<void> {
+    if (await this.deps.insuranceClaims?.hasOpenClaim(orgId)) {
+      throw fail('conflict', CONFLICTS.open_claim);
+    }
   }
 
   /**

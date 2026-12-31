@@ -5,3 +5,4 @@ export * from './http.js';
 export * from './views.js';
 export * from './layer2.js';
 export * from './webapp.js';
+export * from './insurance-claims.js';

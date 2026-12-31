@@ -4,6 +4,7 @@ import { ARCA_MODES } from './mode.js';
 /** What live-debug guards its spend with unless the environment says otherwise (DN-12 §5). Production has neither. */
 export const LIVE_DEBUG_APIFY_SPEND_CEILING_USD = 2;
 export const LIVE_DEBUG_OPENAI_MAX_REQUESTS_PER_SCAN = 30;
+const LOOPBACK: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]']);
 // An empty line in an env file means "not set", never zero: a ceiling of 0 starts no run at all.
 const blankAsUnset = (value: unknown) => typeof value === 'string' && value.trim() === '' ? undefined : value;
 const EnvSchema = z.object({
@@ -55,6 +56,16 @@ const EnvSchema = z.object({
   // Whether this deployment issues policies (config 1.3.0). An operational switch, like WEBAPP_ENABLED: a policy is a real record
   // and nothing is charged until a carrier backs it, so the public site keeps it off. Unset means on in mock, off elsewhere.
   BINDING_ENABLED: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
+  // Insurance claims (DN-15): an operational switch. Unset, on with the simulated webapp and off with the real one, whose database needs
+  // the migration and whose storage needs the bucket first (npm run storage:bucket). Outside production, the real one takes them only
+  // on a local Supabase.
+  CLAIMS_ENABLED: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
+  // Set by the deployment for its proxy; read here only by pilot, for the links to the files it keeps in memory.
+  PILOT_HOSTNAME: z.preprocess(blankAsUnset, z.string().trim().regex(/^[a-z0-9.-]+$/i).optional()),
+  // The private bucket of Supabase Storage with the documents of the claims.
+  CLAIMS_BUCKET: z.preprocess(blankAsUnset, z.string().trim().regex(/^[a-z0-9][a-z0-9-]{2,62}$/).default('claim-documents')),
+  // How long the files of a closed claim are kept after its policy ended. Unset, nothing is ever deleted.
+  CLAIMS_RETENTION_DAYS: z.preprocess(blankAsUnset, z.coerce.number().int().min(365).optional()),
   // How the back sends its own emails (invitations, DN-13 §4.6). memory keeps them in the process (the debug modes' default);
   // resend sends through Resend's API (production's, F11), ses through Amazon SES (the alternative, and production's default).
   EMAIL_PROVIDER: z.preprocess(blankAsUnset, z.enum(['memory', 'ses', 'resend']).optional()),
@@ -175,7 +186,16 @@ export function loadEnv(source = process.env) {
     throw new Error('APIFY_ACTIVE_RUN_TTL_MS must exceed the remote run timeout by at least 60 seconds');
   }
   const bindingEnabled = env.BINDING_ENABLED === undefined ? mode === 'mock' : env.BINDING_ENABLED === 'true';
-  return { ...env, ASSESSMENT_PLANNER: assessmentPlanner, mode, overridden, sourceMode, storageBackend, supabaseKey, corsOrigins,
+  const claimsEnabled = env.CLAIMS_ENABLED === undefined ? webapp === 'simulated' : env.CLAIMS_ENABLED === 'true' && webapp !== 'none';
+  // Their timer closes claims and takes the emails due, whoever they belong to: from a laptop on the shared project, the firms' own
+  // would be marked as sent and never arrive.
+  if (mode !== 'production' && webapp === 'real' && claimsEnabled && !LOOPBACK.has(new URL(env.SUPABASE_URL!).hostname)) {
+    throw new Error('Insurance claims need a local Supabase in live-debug with WEBAPP_PROVIDERS=real (DN-15 §10): point SUPABASE_URL at '
+      + '127.0.0.1, or set CLAIMS_ENABLED=false');
+  }
+  // Where a browser reaches this API in the debug modes. Only the links to the files of simulated claims need it.
+  const apiOrigin = env.ARCA_DEPLOYMENT === 'aws-pilot' && env.PILOT_HOSTNAME ? `https://${env.PILOT_HOSTNAME}` : `http://127.0.0.1:${env.PORT}`;
+  return { ...env, claimsEnabled, apiOrigin, ASSESSMENT_PLANNER: assessmentPlanner, mode, overridden, sourceMode, storageBackend, supabaseKey, corsOrigins,
     apifySpendCeilingUsd, openAiMaxRequestsPerScan, webapp, stripeMode, emailProvider, emailFrom, bindingEnabled };
 }
 

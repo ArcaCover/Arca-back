@@ -151,7 +151,7 @@ La tabla quedó así con DN-11 §4.1: el `member` perdió `analysis.create` y ha
 
 ### 4.5 Bloqueo hasta pagar
 
-- **Rutas protegidas.** Todas las rutas de datos de la webapp (`/orgs/:id/...`, salvo `billing/*`, `deletion-request`, la lectura mínima de la organización, renombrarla con `PATCH /orgs/:id` y su actividad, `GET /orgs/:id/activity`) exigen `billing_status` en (`active`, `past_due`). Si no, **402** `payment_required`. Renombrar y la actividad se sumaron a las exentas con DN-11 (D5 y D6): el owner conserva su rastro aunque no pague.
+- **Rutas protegidas.** Todas las rutas de datos de la webapp (`/orgs/:id/...`, salvo `billing/*`, `deletion-request`, la lectura mínima de la organización, renombrarla con `PATCH /orgs/:id` y su actividad, `GET /orgs/:id/activity`) exigen `billing_status` en (`active`, `past_due`). Si no, **402** `payment_required`. Renombrar y la actividad se sumaron a las exentas con DN-11 (D5 y D6): el owner conserva su rastro aunque no pague. Desde DN-15 tampoco pagan listar los miembros, cambiar un rol, quitar a un miembro ni revocar una invitación (invitar sí): una firma que ya no paga conserva sus siniestros, y tiene que poder sacar a quien se va.
 - **Solicitud de borrado pendiente:** el acceso sigue igual, con un aviso. **Organización borrada** (`deleted_at`): **410** en todo. [mía]
 - **`past_due`** sigue entrando, con un aviso; no se bloquea a un cliente por un pago fallido puntual. **[mía]**
 - **En el front**, `/app` redirige a `/app/billing` ante un 402. El bloqueo real es el del back.
@@ -176,7 +176,7 @@ Los endpoints están probados con tests. Hay además una prueba de concepto en `
 | `POST /orgs/:id/analyses { claimId }` | `analysis.create` + pago + `claimId` | Añade un análisis nuevo a una organización existente |
 | `GET /orgs/:id` | miembro | Organización, estado de la suscripción y tu rol (sin bloqueo por pago) |
 | `GET /orgs/:id/analyses` | `org.read` + pago | Análisis reclamados, con sus resultados |
-| `GET/POST/PATCH/DELETE /orgs/:id/members…` | según la matriz + pago | Miembros, roles e invitaciones |
+| `GET/POST/PATCH/DELETE /orgs/:id/members…` | según la matriz; el pago solo se exige para invitar (§4.5) | Miembros, roles e invitaciones |
 | `POST /invitations/:token/accept` | Supabase | Acepta una invitación |
 | `POST /orgs/:id/billing/checkout`, `/portal` | `billing.manage` | Stripe (sin bloqueo por pago; el checkout de una organización que ya paga da 409) |
 | `POST /billing/webhook` | firma de Stripe | Estado de la suscripción |

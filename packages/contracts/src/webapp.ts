@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Layer1Result } from './layer1.js';
+import { OPS_ROLES } from './insurance-claims.js';
 import { AssessmentResult, DomainKey, Policy } from './layer2.js';
 
 // The HTTP surface of the private webapp (DN-10, DN-11): organizations, members, billing, the action plan, the activity
@@ -13,16 +14,21 @@ export const PERMISSIONS = [
   'org.read', 'org.update', 'analysis.create', 'actions.update', 'actions.assign', 'activity.read',
   'members.invite', 'members.remove', 'members.set_role',
   'billing.manage', 'org.transfer_ownership', 'org.request_deletion',
+  'claims.open', 'claims.withdraw', 'claims.contribute', 'claims.read_detail',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
+/** The ones of insurance claims: nothing may list them while `/me` does not say `claimsEnabled`. */
+export const CLAIM_PERMISSIONS = ['claims.open', 'claims.withdraw', 'claims.contribute', 'claims.read_detail'] as const satisfies readonly Permission[];
 
 // The single permission table (DN-10 §4.3, as DN-11 §4.1 changes it). The backend is the one that denies; the frontend
-// only reads it to hide what a role cannot do. A member tracks the action plan but saves no analysis (DN-11 D2).
+// only reads it to hide what a role cannot do. A member tracks the action plan but saves no analysis (DN-11 D2). On an insurance claim
+// a member only hands in what ARCA asks for, and its status is org.read (DN-15 §5).
 export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = Object.freeze({
   owner: Object.freeze([...PERMISSIONS]),
   admin: Object.freeze<Permission[]>(['org.read', 'org.update', 'analysis.create', 'actions.update', 'actions.assign', 'activity.read',
-    'members.invite', 'members.remove', 'members.set_role']),
-  member: Object.freeze<Permission[]>(['org.read', 'actions.update']),
+    'members.invite', 'members.remove', 'members.set_role',
+    'claims.open', 'claims.withdraw', 'claims.contribute', 'claims.read_detail']),
+  member: Object.freeze<Permission[]>(['org.read', 'actions.update', 'claims.contribute']),
   viewer: Object.freeze<Permission[]>(['org.read']),
 });
 
@@ -70,6 +76,9 @@ export const OrgView = z.object({
 export const MeResponse = z.object({
   user: z.object({ id: z.string().min(1), email: z.string().email() }).strict(),
   organizations: z.array(OrgView), platformAdmin: z.boolean(),
+  // Both optional (0.8.0): the front ships first. `claimsEnabled` comes only while insurance claims are on, and without it no claims
+  // nor notifications route may be called. `opsRoles` comes only for ARCA staff who hold one; `platformAdmin` alone also opens the queue.
+  claimsEnabled: z.boolean().optional(), opsRoles: z.array(z.enum(OPS_ROLES)).optional(),
 }).strict();
 export const MemberView = z.object({
   userId: z.string().min(1), email: z.string().email(), role, joinedAt: timestamp,

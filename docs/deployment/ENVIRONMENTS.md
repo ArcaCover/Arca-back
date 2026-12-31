@@ -23,7 +23,7 @@ Corre en el mismo EC2 que producción, como un proyecto de Compose aparte (`arca
 |---|---|---|
 | `api-pilot` | La API, en live-debug | 1.2 GB |
 | `db` | Postgres 16 | 384 MB |
-| `rest` | PostgREST 12 | 96 MB |
+| `rest` | PostgREST 12; se reinicia en cada despliegue, con `rest-proxy` | 96 MB |
 | `rest-proxy` | Caddy: sirve PostgREST bajo `/rest/v1`, como Supabase | 48 MB |
 
 **Base de datos**
@@ -123,6 +123,25 @@ El grabador del front trabaja contra un back local en `mock` (exige `mock` y `/_
 - El número es determinista: el contador empieza en 1 y `/__debug/reset` lo reinicia, así que los mismos pasos dan
   `ARCA-FL-{año}-000001`, `…000002`, etc. El año y las fechas de vigencia salen del reloj, así que una grabación
   hecha en otro año (o, para las fechas, otro día) cambia esas partes.
+
+## Siniestros: `CLAIMS_ENABLED` y el bucket de documentos
+
+Las lee `apps/api/src/config/env.ts` (DN-15). Con los siniestros apagados sus rutas responden 501 y `/me` no los nombra.
+
+| Variable | Producción (`deploy/production.env`) | Pilot (`deploy/pilot/pilot.env`) | Mock y live-debug local, con la webapp simulada |
+|---|---|---|---|
+| `CLAIMS_ENABLED` | `false` hasta que estén el front, la migración y el bucket; después, `true` | `true` | sin definir: encendidos |
+| `CLAIMS_BUCKET` | sin definir: `claim-documents` | no se usa | no se usa |
+| `CLAIMS_RETENTION_DAYS` | sin definir: no se borra nada. El plazo legal está pendiente (mínimo 365) | sin definir | sin definir |
+| Documentos | bucket **privado** `claim-documents` de Supabase Storage, en "Arca-base" | en memoria | en memoria |
+| Casos y correos | "Arca-base" y Resend | en memoria | en memoria |
+
+- En local, `live-debug` con `WEBAPP_PROVIDERS=real` y `CLAIMS_ENABLED=true` usa tablas y bucket de verdad, así que solo
+  arranca contra un Supabase local (`supabase start`), nunca contra "Arca-base". Es donde se ensaya Storage (DN-15 §10).
+- El bucket se crea una sola vez en cada Supabase, con `storage:bucket`: en producción y en ese Supabase local. Con
+  `CLAIMS_ENABLED=true`, la API no arranca si falta la migración o el bucket, ni si el bucket es público.
+- Los roles de Arca en siniestros se dan en producción con `ops:role`. En mock y pilot ya vienen sembrados.
+- Los comandos exactos en el host están en el paso 10 de [`AWS_DEMO_RUNBOOK.md`](AWS_DEMO_RUNBOOK.md).
 
 ## Contraseña de pilot y dev (front)
 

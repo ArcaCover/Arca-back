@@ -1,8 +1,39 @@
-# Estado — 2026-12-13
+# Estado — 2026-12-31
 
 Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE.md`, no aquí.
 
 ## Dónde está el trabajo
+
+- Siniestros (DN-15), rama `feat/claims` en los dos repos. Orden de publicación: DN-15 §11.
+- **En pilot desde el 2026-12-31** (front #75, back #62). **Producción espera a que Jesús lo diga:** front #76 y back #61 abiertas, sin
+  fusionar; falta el tag final `contracts-v0.8.0`, la migración, el bucket y los roles.
+- En pilot los archivos pasan solo hasta 32 KB: usa el Caddy de producción, que sigue sin el cambio de #61.
+- PostgREST de pilot se quedó sin conexiones a la base dos veces (PGRST003, 12 y 29 de diciembre): sigue encendido, `/health` dice
+  "ok" y la API no arranca en el siguiente despliegue. La causa más probable es un fallo conocido (hasql-pool#60): cierra las
+  conexiones ociosas a los 30 s y, si en ese momento entra una petición, pierde una conexión para siempre. Ahora `rest-proxy` suelta
+  las suyas a los 20 s y cada despliegue reinicia los dos. En una prueba local, 13 de 1.200 peticiones cortadas sin el ajuste y
+  ninguna con él; la pérdida de conexiones no se reprodujo. **Mirar otra vez hacia el 2027-01-15:** tardaba entre 10 y 14 días.
+- Producción usa el PostgREST de Supabase (17.1), que no lleva el arreglo (sale en la 18.0); hay casos en su plan gratuito
+  (supabase#54620). No se ha visto en ARCA: dos fallos sueltos en 18 días. Si pasa, se reinicia el proyecto en Supabase.
+
+## Hecho (siniestros, back)
+
+- Contrato `insurance-claims.ts` (`contracts-v0.8.0`), migración `20261231000000_insurance_claims.sql`, servicios de
+  la firma y de Arca, archivos, avisos, correos con reintento y temporizador cada 5 minutos.
+- Revisión independiente (agentes) corregida. Lo más grave: el `UPDATE` del contador sin `WHERE`, que Supabase rechaza (`safeupdate`) y
+  PGlite no. Un test recorre ahora todas las funciones de la base.
+- Un lead puede reabrir una denegación (Jesús, 2026-12-31; N10 en DN-15 §4).
+- Ensayado en un Supabase local (Postgres 17, PostgREST y Storage): `npm run test:supabase`, 40 pruebas, con la base vacía. Los
+  comandos `ops-role-cli` y `storage-bucket-cli`, dentro de la imagen de producción. El Caddyfile, en la imagen de Caddy de producción.
+
+## Lo que hace falta de una persona
+
+- Las dos alarmas de siniestros (correo abandonado, temporizador que falla) no existen hasta un `cdk deploy` (runbook §9.1).
+- Abogado: texto de transparencia, plazo de retención (`CLAIMS_RETENTION_DAYS`, hoy sin definir: no borra nada), redacción de una
+  denegación y canal para material de trabajo protegido.
+- Supabase está en el plan gratuito, que no trae copias de seguridad: decidir antes de la primera firma real.
+
+## Anterior (Prompt 29)
 
 - Rama `claude/intelligent-knuth-2wps62` (Prompt 29, sin nombrar Avvo en pantalla), sobre `main`. PR ArcaCover/Arca-back#54.
 

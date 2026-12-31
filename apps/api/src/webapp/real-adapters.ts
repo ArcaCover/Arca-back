@@ -1,4 +1,7 @@
 import type { createStorageClient } from '../repositories/supabase.js';
+import { SupabaseDocumentStore } from '../claims/document-store.js';
+import { SupabaseClaimsRepository } from '../claims/supabase.js';
+import type { ClaimsRepository, DocumentStore } from '../claims/types.js';
 import type { JwksFetcher } from './auth.js';
 import { SupabaseAuthAdmin, type AuthAdmin } from './auth-admin.js';
 import type { BillingProvider } from './billing.js';
@@ -21,6 +24,9 @@ export type RealWebappAdapters = {
   authAdmin?: (client: StorageClient) => AuthAdmin;
   /** T14: the Stripe provider. `mode` is what the key's prefix says; loadEnv already refused a key that does not fit the mode. */
   billing?: (config: { secretKey: string; webhookSecret: string; mode: 'live' | 'test'; appBaseUrl: string }) => BillingProvider;
+  /** Insurance claims, needed only with CLAIMS_ENABLED=true: their store, and the private bucket with their files. */
+  claims?: (client: StorageClient) => ClaimsRepository;
+  claimDocuments?: (config: { url: string; key: string; bucket: string }) => DocumentStore;
   /** SES v2 SendEmail, needed only with EMAIL_PROVIDER=ses. See `SesMailer` for the wiring with `@aws-sdk/client-sesv2`. */
   sesSendEmail?: SesSendEmail;
   /** The fetch ResendMailer posts with (EMAIL_PROVIDER=resend); the default is the global fetch. The tests inject one. */
@@ -30,7 +36,8 @@ export type RealWebappAdapters = {
 };
 
 /**
- * What ships today: the Supabase repository (T4), the Auth admin (T7) and the Stripe provider (T14). Resend needs nothing here
+ * What ships today: the Supabase repository (T4), the Auth admin (T7), the Stripe provider (T14), and the claims store with its files
+ * (DN-15). Resend needs nothing here
  * (its key comes from the environment), so production with WEBAPP_ENABLED=true and EMAIL_PROVIDER=resend starts. The SES sender is
  * still missing, so with EMAIL_PROVIDER=ses (the alternative) it refuses to start; live-debug with WEBAPP_PROVIDERS=real (memory
  * email by default) starts.
@@ -39,4 +46,6 @@ export const REAL_WEBAPP_ADAPTERS: Readonly<RealWebappAdapters> = Object.freeze(
   repository: client => new SupabaseWebappRepository(client),
   authAdmin: client => new SupabaseAuthAdmin(client),
   billing: config => new StripeBillingProvider(config),
+  claims: client => new SupabaseClaimsRepository(client),
+  claimDocuments: config => new SupabaseDocumentStore(config),
 });

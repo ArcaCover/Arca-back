@@ -51,7 +51,7 @@ function record<T>(table: Table, row: Record<string, unknown>): T {
 const records = <T>(table: Table, rows: unknown): T[] => ((rows ?? []) as Array<Record<string, unknown>>).map(row => record<T>(table, row));
 
 const CONFLICTS: readonly WebappConflictReason[] = ['scan_claimed', 'last_owner', 'already_member', 'already_invited', 'deletion_pending',
-  'action_limit', 'already_reviewed', 'invitation_closed', 'sole_owner'];
+  'action_limit', 'already_reviewed', 'invitation_closed', 'sole_owner', 'open_claim'];
 // The record names the RPC functions use (`webapp_missing:deletion_request`), as the in-memory store words them.
 const RECORD_NAMES: Readonly<Record<string, string>> = { organization: 'Organization', invitation: 'Invitation', analysis: 'Analysis',
   deletion_request: 'Deletion request', action: 'action', plan: 'Plan' };
