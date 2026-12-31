@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CLAIM_COVERAGES, CLAIM_STATES, ClaimDocumentFields, EMPTY_FNOL, FnolDraft, FnolSubmission, INCIDENT_CATEGORIES, INCIDENT_CATEGORY_CODES,
-  INSURED_CLAIM_LABELS, INSURED_LABEL_OF, InsuredClaimSummary, InsuredClaimView, MeResponse, OPS_CLAIM_COMMANDS, OpsClaimCommand,
+  INSURED_CLAIM_LABELS, INSURED_LABEL_OF, CLAIM_FILES_MAX, ReadNoticesRequest, InsuredClaimSummary, InsuredClaimView, MeResponse, OPS_CLAIM_COMMANDS, OpsClaimCommand,
   OpsClaimDetail, OpsClaimExposureRow, OpsClaimRow, isCircumstance, type ClaimState, type IncidentCategoryCode,
 } from '@arca/contracts';
 
@@ -54,6 +54,11 @@ describe('the first report', () => {
     expect(FnolDraft.parse(EMPTY_FNOL)).toEqual(EMPTY_FNOL);
     expect(FnolSubmission.safeParse(EMPTY_FNOL).success).toBe(false);
   });
+  it('a deadline without its date can be saved but not sent', () => {
+    const deadlines = [{ kind: 'court', date: null }];
+    expect(FnolDraft.safeParse({ ...report, deadlines }).success).toBe(true);
+    expect(FnolSubmission.safeParse({ ...report, deadlines }).success).toBe(false);
+  });
   it('a complete one can be sent, and is still a valid draft', () => {
     expect(FnolSubmission.parse(report)).toEqual(report);
     expect(FnolDraft.parse(report)).toEqual(report);
@@ -86,6 +91,14 @@ describe('the two sides never mix', () => {
       if (!['state', 'proposals'].includes(internal)) expect(internal in OpsClaimDetail.shape).toBe(true);
     }
   });
+  it('a member learns that a document is there, not whose nor its name, and reads no answer', () => {
+    const ask = { id: ID, kind: 'document', prompt: 'The invoice', hasDocument: true, ownDocuments: [] };
+    const view = (item: object) => ({ ...status, access: 'contributor', revision: 2, actions: ['answer_info'],
+      infoRequest: { id: ID, requestedAt: AT, dueDate: '2027-01-20', items: [item] } });
+    expect(InsuredClaimView.safeParse(view(ask)).success).toBe(true);
+    expect(InsuredClaimView.safeParse(view({ ...ask, answer: 'Privileged' })).success).toBe(false);
+    expect(InsuredClaimView.safeParse(view({ ...ask, documents: [] })).success).toBe(false);
+  });
   it('neither the queue nor the exposure list names the firm or what happened', () => {
     const rows = [...Object.keys(OpsClaimRow.shape), ...Object.keys(OpsClaimExposureRow.shape)];
     for (const content of ['insuredName', 'orgId', 'report', 'narrative', 'documents', 'category', 'confirmedCategory']) expect(rows).not.toContain(content);
@@ -99,6 +112,16 @@ describe('commands', () => {
   it('a decision needs both texts, and a retention its note', () => {
     expect(OpsClaimCommand.safeParse({ type: 'propose_decision', result: 'denied', reason: 'Prior acts', message: '' }).success).toBe(false);
     expect(OpsClaimCommand.safeParse({ type: 'compute_payable', payee: 'Firm', retentionCents: 0, retentionNote: ' ', overLimitNote: null }).success).toBe(false);
+  });
+  it('a request never asks for more documents than it can hold', () => {
+    const ask = (count: number) => ({ type: 'request_info', dueDate: null, items: Array.from({ length: count }, () => ({ kind: 'document', prompt: 'Invoice' })) });
+    expect(OpsClaimCommand.safeParse(ask(CLAIM_FILES_MAX)).success).toBe(true);
+    expect(OpsClaimCommand.safeParse(ask(CLAIM_FILES_MAX + 1)).success).toBe(false);
+  });
+  it('notices are read one by one or all up to a moment', () => {
+    expect(ReadNoticesRequest.safeParse({ ids: [ID] }).success).toBe(true);
+    expect(ReadNoticesRequest.safeParse({ upTo: AT }).success).toBe(true);
+    expect(ReadNoticesRequest.safeParse({ ids: [ID], upTo: AT }).success).toBe(false);
   });
   it('a document names a requested item only when it answers one', () => {
     expect(ClaimDocumentFields.safeParse({ purpose: 'demand' }).success).toBe(true);

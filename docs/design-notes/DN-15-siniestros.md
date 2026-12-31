@@ -194,7 +194,8 @@ pasarla a `triage` (N7).
 
 ## 7. Documentos
 
-- Tipos: PDF, DOCX, JPEG y PNG; 20 MB por archivo y 10 archivos por caso. Se comprueba la firma del archivo, no solo la
+- Tipos: PDF, DOCX, JPEG y PNG; 20 MB por archivo y 10 archivos por reporte y por cada pedido de
+  información. Se comprueba la firma del archivo, no solo la
   extensión. **[criterio]**
 - En el FNOL solo se sube el documento de la contraparte. En una respuesta, el handler marca cada punto como «respuesta
   escrita» o «documento de un tercero»; solo el segundo acepta archivo. La pantalla pide no subir material de trabajo

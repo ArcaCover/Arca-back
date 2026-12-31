@@ -4,6 +4,37 @@ import { z } from 'zod';
 // "Claim" alone already names the ticket that saves a scan (`ClaimResponse`, POST /claims) and a website statement (`Claim`), so
 // everything here is `InsuredClaim*` (what the firm sees) or `OpsClaim*` (what ARCA sees). The two sides are separate shapes and
 // neither extends the other: a reserve, a note or a coverage analysis cannot reach the firm by forgetting to filter it.
+//
+// None of these routes may be called unless `/me` says `claimsEnabled`: a back without claims does not have them.
+//
+// The firm (/orgs/:id/claims). Every write but the documents' answers the InsuredClaimView as it stands, with its new revision.
+//   GET    /                                   InsuredClaimList
+//   POST   /                          (no body) 201 InsuredClaimView: an empty draft
+//   GET    /:claimId                           InsuredClaimView
+//   PATCH  /:claimId                           SaveFnolRequest
+//   POST   /:claimId/submit                    ClaimRevisionRequest
+//   POST   /:claimId/withdraw                  ClaimRevisionRequest
+//   POST   /:claimId/convert                   ConvertCircumstanceRequest
+//   POST   /:claimId/info                      AnswerInfoRequest
+//   POST   /:claimId/review-request            ClaimReviewRequest
+//   POST   /:claimId/documents                 multipart: ClaimDocumentFields and `file`; 201 ClaimDocumentReceipt
+//   DELETE /:claimId/documents/:documentId     204, only while the claim is a draft
+//   POST   /:claimId/documents/:documentId/link   (no body) ClaimDocumentLink
+//   GET and PATCH /orgs/:id/claim-settings     ClaimSettings, for those with `org.update`
+// The person: GET /notifications ClaimNoticeList, POST /notifications/read ReadNoticesRequest, 204.
+// ARCA (/admin/claims).
+//   GET    /?queue=&before=&limit=             OpsClaimPage
+//   GET    /exposure                           OpsClaimExposure
+//   GET    /handlers                           OpsHandlerList
+//   GET    /:claimId                           OpsClaimDetail
+//   GET    /:claimId/log                       OpsClaimLog
+//   POST   /:claimId/commands                  OpsClaimCommandRequest, OpsClaimCommandResponse
+//   POST   /:claimId/documents                 as the firm's
+//   POST   /:claimId/documents/:documentId/link   (no body) ClaimDocumentLink
+//
+// Every write says the revision it read, and one that is no longer the claim's answers 409 `claim_changed` with nothing written. The
+// firm's revision counts only what the firm can see (its report, the moves, the requests), so a note or a reserve saved by ARCA never
+// makes the firm's next write fail; the console's counts every command. Documents move neither: not uploading, removing or opening one.
 
 // ---------------------------------------------------------------------------------------------------------------- vocabulary
 
@@ -73,11 +104,12 @@ export type DemandKind = (typeof DEMAND_KINDS)[number];
 export const CLAIM_DEADLINE_KINDS = ['court', 'regulator', 'other'] as const;
 export type ClaimDeadlineKind = (typeof CLAIM_DEADLINE_KINDS)[number];
 
-export const OPS_ROLES = ['claims_handler', 'claims_lead', 'underwriter', 'arca_admin'] as const;
+/**
+ * ARCA's roles over claims. A person may hold several. The spec's fourth, `arca_admin`, is the platform administrator that already
+ * exists (`/me` says `platformAdmin`): that person sees the queue and the exposure table, and no content.
+ */
+export const OPS_ROLES = ['claims_handler', 'claims_lead', 'underwriter'] as const;
 export type OpsRole = (typeof OPS_ROLES)[number];
-/** The roles stored and granted as such. `arca_admin` is the platform administrator that already exists. */
-export const GRANTABLE_OPS_ROLES = ['claims_handler', 'claims_lead', 'underwriter'] as const;
-export type GrantableOpsRole = (typeof GRANTABLE_OPS_ROLES)[number];
 
 export const CLAIM_FILE_TYPES = {
   'application/pdf': 'PDF',
@@ -87,6 +119,7 @@ export const CLAIM_FILE_TYPES = {
 } as const;
 export type ClaimFileType = keyof typeof CLAIM_FILE_TYPES;
 export const CLAIM_FILE_MAX_BYTES = 20 * 1024 * 1024;
+/** In one first report, or conversion, and in one request for information. */
 export const CLAIM_FILES_MAX = 10;
 export const CLAIM_AI_SYSTEMS_MAX = 20;
 export const CLAIM_DEADLINES_MAX = 20;
@@ -144,7 +177,7 @@ export const FnolDraft = z.object({
   aiSystems: z.array(z.object({ vendor: z.string().trim().max(120), tool: z.string().trim().max(120),
     version: z.string().trim().max(60).nullable() }).strict()).max(CLAIM_AI_SYSTEMS_MAX),
   contact: z.object({ name: z.string().trim().max(120), email: z.string().trim().max(320), phone: z.string().trim().max(20) }).strict(),
-  deadlines: z.array(deadline).max(CLAIM_DEADLINES_MAX),
+  deadlines: z.array(z.object({ kind: z.enum(CLAIM_DEADLINE_KINDS).nullable(), date: day.nullable() }).strict()).max(CLAIM_DEADLINES_MAX),
 }).strict();
 export const EMPTY_FNOL: z.infer<typeof FnolDraft> = Object.freeze({
   awarenessDate: null, demand: { exists: null, kind: null, receivedDate: null }, incidentCategory: null, shortDescription: '',
@@ -196,6 +229,9 @@ export const ClaimDocumentFields = z.discriminatedUnion('purpose', [
   z.object({ purpose: z.literal('demand') }).strict(),
   z.object({ purpose: z.literal('info'), itemId: id }).strict(),
 ]);
+/** What an upload answers: enough to show it, and nothing that a member may not read of the others'. */
+export const ClaimDocumentReceipt = z.object({ id, name: z.string().min(1).max(255), contentType: fileType,
+  sizeBytes: z.number().int().positive().max(CLAIM_FILE_MAX_BYTES), uploadedAt: timestamp }).strict();
 /** POST …/documents/:documentId/link: a signed address that works for minutes. Asking for it is what the access log records. */
 export const ClaimDocumentLink = z.object({ url: z.string().url(), expiresAt: timestamp }).strict();
 
@@ -204,6 +240,7 @@ export const ClaimDocumentLink = z.object({ url: z.string().url(), expiresAt: ti
 /** `answer`: written by the firm. `document`: a document somebody outside the firm produced, never the firm's own work product. */
 export const CLAIM_INFO_KINDS = ['answer', 'document'] as const;
 export type ClaimInfoKind = (typeof CLAIM_INFO_KINDS)[number];
+/** A claim has one open request at most: while there is one, ARCA cannot open another. */
 export const ClaimInfoRequestView = z.object({
   id, requestedAt: timestamp, dueDate: day,
   status: z.enum(['open', 'answered', 'closed']), answeredAt: timestamp.nullable(),
@@ -211,9 +248,19 @@ export const ClaimInfoRequestView = z.object({
     id, kind: z.enum(CLAIM_INFO_KINDS), prompt: z.string().min(1), answer: z.string().nullable(), documents: z.array(ClaimDocumentView),
   }).strict()).min(1),
 }).strict();
-/** POST /orgs/:id/claims/:claimId/info. One answer per `answer` item; every `document` item needs a file uploaded before. */
+/**
+ * The open request as a member sees it: what is asked, whether each document is already there, and only the files they sent themselves.
+ * The answers and the files of the others can name a confidential matter.
+ */
+export const ContributorInfoRequest = z.object({
+  id, requestedAt: timestamp, dueDate: day,
+  items: z.array(z.object({
+    id, kind: z.enum(CLAIM_INFO_KINDS), prompt: z.string().min(1), hasDocument: z.boolean(), ownDocuments: z.array(ClaimDocumentReceipt),
+  }).strict()).min(1),
+}).strict();
+/** One answer per `answer` item; every `document` item needs a file uploaded before. */
 export const AnswerInfoRequest = z.object({
-  requestId: id, answers: z.array(z.object({ itemId: id, answer: text(5000) }).strict()).max(CLAIM_INFO_ITEMS_MAX)
+  revision, requestId: id, answers: z.array(z.object({ itemId: id, answer: text(5000) }).strict()).max(CLAIM_INFO_ITEMS_MAX)
     .refine(answers => unique(answers.map(answer => answer.itemId)), 'An item is answered twice'),
 }).strict();
 
@@ -250,7 +297,7 @@ export const CLAIM_DECISIONS = ['accepted', 'partial', 'denied'] as const;
 export type ClaimDecision = (typeof CLAIM_DECISIONS)[number];
 export const InsuredClaimDecision = z.object({
   result: z.enum(CLAIM_DECISIONS), message: z.string().min(1), decidedAt: timestamp,
-  /** The last day to ask for a review; null when none can be asked. */
+  /** The last day to ask for a review; set only on the decision that can be reviewed now. */
   reviewUntil: day.nullable(),
 }).strict();
 
@@ -264,12 +311,14 @@ export const InsuredClaimView = z.discriminatedUnion('access', [
     policyNumber: z.string().min(1).nullable(),
     report: FnolDraft, documents: z.array(ClaimDocumentView), infoRequests: z.array(ClaimInfoRequestView),
     timeline: z.array(z.object({ event: z.enum(INSURED_CLAIM_EVENTS), at: timestamp }).strict()),
-    decision: InsuredClaimDecision.nullable(),
+    /** Every decision the firm was told, newest first: a later one never erases an earlier one. */
+    decisions: z.array(InsuredClaimDecision),
     actions: z.array(z.enum(INSURED_CLAIM_ACTIONS)),
   }).strict(),
   z.object({
     access: z.literal('contributor'), ...insuredStatus, revision,
-    infoRequest: ClaimInfoRequestView.nullable(), actions: z.array(z.literal('answer_info')),
+    /** Only while it is open. */
+    infoRequest: ContributorInfoRequest.nullable(), actions: z.array(z.literal('answer_info')),
   }).strict(),
   z.object({ access: z.literal('status'), ...insuredStatus }).strict(),
 ]);
@@ -277,14 +326,18 @@ export const InsuredClaimView = z.discriminatedUnion('access', [
 /** Every write to a claim says which revision it read: a claim that changed meanwhile answers `claim_changed`. */
 export const SaveFnolRequest = z.object({ revision, report: FnolDraft }).strict();
 export const ClaimRevisionRequest = z.object({ revision }).strict();
-/** A circumstance somebody now demands on. Needs a `demand` document uploaded before. */
-export const ConvertCircumstanceRequest = z.object({ revision, demand: demandDetails }).strict();
+/** A circumstance somebody now demands on. Needs a `demand` document uploaded before. The deadlines are added to the report's. */
+export const ConvertCircumstanceRequest = z.object({ revision, demand: demandDetails,
+  deadlines: z.array(deadline).max(CLAIM_DEADLINES_MAX) }).strict();
 /** Once per claim, within the window after a denial (DN-15 §3). */
 export const ClaimReviewRequest = z.object({ revision, reason: text(2000) }).strict();
 /** GET and PATCH /orgs/:id/claim-settings. The owners are always told; the admins only when this is on. */
 export const ClaimSettings = z.object({ notifyAdmins: z.boolean() }).strict();
 
 // ---------------------------------------------------------------------------------------------------------- notices in the app
+
+export const CLAIM_CLOCKS = ['human_contact', 'coverage_position', 'insured_response', 'status_update'] as const;
+export type ClaimClock = (typeof CLAIM_CLOCKS)[number];
 
 export const CLAIM_NOTICE_KINDS = [
   // To the firm.
@@ -297,11 +350,15 @@ export const ClaimNotice = z.object({
   id, kind: z.enum(CLAIM_NOTICE_KINDS), at: timestamp, read: z.boolean(), claimId: id, caseNumber,
   /** The firm's organization on a notice to the firm, which opens in /app/claims; null on one to ARCA, which opens in the console. */
   orgId: id.nullable(),
+  /** On `target_missed`, which one: `insured_response` is a request made after acceptance that the firm has not answered. */
+  clock: z.enum(CLAIM_CLOCKS).nullable(),
+  /** On `info_requested`, `info_reminder` and a missed `insured_response`: the day the answer is or was due. */
+  dueDate: day.nullable(),
 }).strict();
 /** GET /notifications: the person's latest notices, newest first, and how many are unread in all. */
 export const ClaimNoticeList = z.object({ notices: z.array(ClaimNotice), unread: z.number().int().nonnegative() }).strict();
-/** POST /notifications/read. */
-export const ReadNoticesRequest = z.object({ ids: z.array(id).min(1).max(100) }).strict();
+/** Some notices, or every one up to a moment: the list holds the latest only, and the unread count holds them all. */
+export const ReadNoticesRequest = z.union([z.object({ ids: z.array(id).min(1).max(100) }).strict(), z.object({ upTo: timestamp }).strict()]);
 
 // -------------------------------------------------------------------------------------------------------------- ARCA's console
 
@@ -318,11 +375,14 @@ const flags = z.object({
   /** No state change or communication for ten business days. */
   updateDue: z.boolean(),
 }).strict();
-export const CLAIM_CLOCKS = ['human_contact', 'coverage_position', 'insured_response', 'status_update'] as const;
-export type ClaimClock = (typeof CLAIM_CLOCKS)[number];
 /** A running target. `paused` while ARCA waits for the firm. */
 const clock = z.object({ clock: z.enum(CLAIM_CLOCKS), dueAt: timestamp, overdue: z.boolean(), paused: z.boolean() }).strict();
 
+/**
+ * `open`: being handled, circumstances aside. `mine`: those of `open` and `circumstances` assigned to the person asking. `unassigned`:
+ * those of `open` nobody has. `circumstances`: noted, with no claim yet. `closed`: closed, and withdrawn after being sent. Without
+ * `queue` it is `open`; `limit` goes up to 100 and is 50 without it; `before` is the `nextBefore` of the page read last.
+ */
 export const OPS_CLAIM_QUEUES = ['open', 'mine', 'unassigned', 'circumstances', 'closed'] as const;
 export type OpsClaimQueue = (typeof OPS_CLAIM_QUEUES)[number];
 /** GET /admin/claims?queue=&before=&limit=. Nothing here is content: neither the firm, nor what happened, nor who claims. */
@@ -365,13 +425,29 @@ const cost = z.object({ description: text(300), amountCents: cents }).strict();
 
 export const COMMUNICATION_CHANNELS = ['email', 'phone', 'letter', 'meeting', 'other'] as const;
 export const OPS_CLAIM_EVENTS = ['assigned', 'reserve_set', 'note', 'communication', 'policy_changed', 'category_confirmed',
-  'proposal_returned'] as const;
-/** Work on a claim that is not a move: internal, and only ever added to. */
+  'proposal_returned', 'demand_recorded', 'info_requested', 'info_provided', 'info_closed', 'settlement_agreed', 'payable_computed',
+  'resolved'] as const;
+/**
+ * What was done on a claim, beside its moves: internal, and only ever added to. An amount, an outcome or a request replaced by a later
+ * one stays here, with who did it: `amountCents` is the reserve, the settlement or the payable, and `text` the note or the details.
+ */
 export const OpsClaimEventView = z.object({
   id, at: timestamp, kind: z.enum(OPS_CLAIM_EVENTS), actor: person.nullable(), text: z.string().nullable(),
+  /** What went from one value to another: the assignee's email, the category's code or the policy's number. */
+  change: z.object({ from: z.string().nullable(), to: z.string().nullable() }).strict().nullable(),
   communication: z.object({ channel: z.enum(COMMUNICATION_CHANNELS), direction: z.enum(['inbound', 'outbound']), with: z.string().min(1),
     occurredOn: day }).strict().nullable(),
   amountCents: cents.nullable(),
+}).strict();
+
+/** A document as ARCA sees it: with who sent it, on either side. */
+export const OpsClaimDocumentView = ClaimDocumentView.omit({ uploadedBy: true }).extend({
+  uploadedBy: person, uploadedByArca: z.boolean() }).strict();
+export const OpsClaimInfoRequestView = z.object({
+  id, requestedAt: timestamp, requestedBy: person, dueDate: day, status: z.enum(['open', 'answered', 'closed']), endedAt: timestamp.nullable(),
+  items: z.array(z.object({
+    id, kind: z.enum(CLAIM_INFO_KINDS), prompt: z.string().min(1), answer: z.string().nullable(), documents: z.array(OpsClaimDocumentView),
+  }).strict()).min(1),
 }).strict();
 
 const policyChoice = z.object({ id, number: z.string().min(1), effectiveFrom: day, effectiveTo: day }).strict();
@@ -384,7 +460,7 @@ export const OpsClaimProposalView = z.object({
 /** What the console may offer now, for this person and this state. The names are the commands' types. */
 export const OPS_CLAIM_COMMANDS = [
   'take', 'assign', 'confirm_category', 'change_policy', 'save_narrative', 'add_note', 'log_communication',
-  'request_info', 'close_info_request', 'log_circumstance', 'handle_circumstance', 'convert_circumstance',
+  'request_info', 'close_info_request', 'record_demand', 'log_circumstance', 'handle_circumstance', 'convert_circumstance',
   'start_coverage_review', 'save_coverage', 'set_reserve', 'start_investigation', 'save_investigation', 'send_to_decision',
   'propose_decision', 'approve_decision', 'return_decision',
   'start_response', 'save_response', 'agree_settlement', 'compute_payable', 'revise_settlement', 'resolve', 'reopen',
@@ -402,12 +478,12 @@ export const OpsClaimDetail = z.object({
   reportingEndsOn: day,
   flags, clocks: z.array(clock), assignedTo: person.nullable(),
   report: FnolSubmission, confirmedCategory: category.nullable(),
-  narrative, documents: z.array(ClaimDocumentView), infoRequests: z.array(ClaimInfoRequestView),
+  narrative, documents: z.array(OpsClaimDocumentView), infoRequests: z.array(OpsClaimInfoRequestView),
   coverage: coverageReview, reserveCents: cents.nullable(),
   investigation: z.object({ causation, forensicVendor: z.string().nullable() }).strict(),
   /** Newest first. */
   proposals: z.array(OpsClaimProposalView),
-  response: z.object({ counselAssigned: z.string().nullable(), approvedCosts: z.array(cost) }).strict(),
+  response: z.object({ arcaControlsDefense: z.boolean(), counselAssigned: z.string().nullable(), approvedCosts: z.array(cost) }).strict(),
   settlement: z.object({ amountCents: cents, breakdown }).strict().nullable(),
   payment: z.object({
     payableCents: cents.nullable(), payee: z.string().nullable(), retentionCents: cents.nullable(), retentionNote: z.string().nullable(),
@@ -450,13 +526,17 @@ export const OpsClaimCommand = z.discriminatedUnion('type', [
   command('log_communication', { channel: z.enum(COMMUNICATION_CHANNELS), direction: z.enum(['inbound', 'outbound']), with: text(200),
     occurredOn: day, summary: note }),
   // Information from the firm. After acceptance it does not change the state.
-  command('request_info', { dueDate: day,
-    items: z.array(z.object({ kind: z.enum(CLAIM_INFO_KINDS), prompt: text(1000) }).strict()).min(1).max(CLAIM_INFO_ITEMS_MAX) }),
+  // Without a due date it is the claim's default, in business days.
+  command('request_info', { dueDate: day.nullable(),
+    items: z.array(z.object({ kind: z.enum(CLAIM_INFO_KINDS), prompt: text(1000) }).strict()).min(1).max(CLAIM_INFO_ITEMS_MAX)
+      .refine(items => items.filter(item => item.kind === 'document').length <= CLAIM_FILES_MAX, 'More documents than a request can hold') }),
   command('close_info_request', { note }),
+  // A demand, or a deadline, that arrives while an active claim is being handled. The deadlines are added to the report's.
+  command('record_demand', { demand: demandDetails.nullable(), deadlines: z.array(deadline).max(CLAIM_DEADLINES_MAX) }),
   // Circumstances.
   command('log_circumstance', { note: optionalNote }),
   command('handle_circumstance', { note }),
-  command('convert_circumstance', { demand: demandDetails }),
+  command('convert_circumstance', { demand: demandDetails, deadlines: z.array(deadline).max(CLAIM_DEADLINES_MAX) }),
   // Coverage and investigation.
   command('start_coverage_review', { note: optionalNote }),
   command('save_coverage', { coverage: coverageReview }),
@@ -470,7 +550,7 @@ export const OpsClaimCommand = z.discriminatedUnion('type', [
   command('return_decision', { proposalId: id, note }),
   // After acceptance.
   command('start_response', { note: optionalNote }),
-  command('save_response', { counselAssigned: z.string().trim().max(200).nullable(), approvedCosts: z.array(cost).max(200) }),
+  command('save_response', { arcaControlsDefense: z.boolean(), counselAssigned: z.string().trim().max(200).nullable(), approvedCosts: z.array(cost).max(200) }),
   command('agree_settlement', { breakdown }),
   command('compute_payable', { payee: text(200), retentionCents: cents, retentionNote: note, overLimitNote: optionalNote }),
   command('revise_settlement', { note }),
@@ -489,6 +569,10 @@ export type ClaimDocumentView = z.infer<typeof ClaimDocumentView>;
 export type ClaimDocumentFields = z.infer<typeof ClaimDocumentFields>;
 export type ClaimDocumentLink = z.infer<typeof ClaimDocumentLink>;
 export type ClaimInfoRequestView = z.infer<typeof ClaimInfoRequestView>;
+export type ContributorInfoRequest = z.infer<typeof ContributorInfoRequest>;
+export type ClaimDocumentReceipt = z.infer<typeof ClaimDocumentReceipt>;
+export type OpsClaimDocumentView = z.infer<typeof OpsClaimDocumentView>;
+export type OpsClaimInfoRequestView = z.infer<typeof OpsClaimInfoRequestView>;
 export type AnswerInfoRequest = z.infer<typeof AnswerInfoRequest>;
 export type InsuredClaimSummary = z.infer<typeof InsuredClaimSummary>;
 export type InsuredClaimList = z.infer<typeof InsuredClaimList>;

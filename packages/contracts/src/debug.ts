@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DomainResolution, Layer1Result, ScanStatus } from './layer1.js';
-import { GRANTABLE_OPS_ROLES } from './insurance-claims.js';
+import { OPS_ROLES } from './insurance-claims.js';
 import { ROLES } from './webapp.js';
 
 // The debug contract is reachable only through the `@arca/contracts/debug` subpath. It is not re-exported from
@@ -97,9 +97,18 @@ export type DebugScanState = z.infer<typeof DebugScanState>;
  */
 export const DebugSeedResponse = z.object({
   organization: z.object({ id: z.string().min(1), name: z.string().min(1) }).strict(),
-  users: z.array(z.object({ email: z.string().email(), role: z.enum([...ROLES, 'platform_admin', ...GRANTABLE_OPS_ROLES]) }).strict()).min(1),
+  users: z.array(z.object({ email: z.string().email(), role: z.enum([...ROLES, 'platform_admin', ...OPS_ROLES]) }).strict()).min(1),
 }).strict();
 export type DebugSeedResponse = z.infer<typeof DebugSeedResponse>;
+
+/**
+ * POST /__debug/claims/advance, in the debug modes only: moves the clock of insurance claims forward and runs their timer once, which
+ * is how reminders, targets and closing are tried without waiting. `now` is that clock afterwards. A reset puts it back.
+ */
+export const DebugAdvanceClaims = z.object({ hours: z.number().int().positive().max(24 * 366) }).strict();
+export type DebugAdvanceClaims = z.infer<typeof DebugAdvanceClaims>;
+export const DebugClaimsClock = z.object({ now: z.string().datetime() }).strict();
+export type DebugClaimsClock = z.infer<typeof DebugClaimsClock>;
 
 export const DEBUG_PRESETS: Record<'apify_quota' | 'partial' | 'no_identity' | 'all_down' | 'session_expired',
   { label: string; scenario: DebugScenarioInput }> = {

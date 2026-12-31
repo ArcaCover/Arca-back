@@ -17,6 +17,8 @@ export const PERMISSIONS = [
   'claims.open', 'claims.withdraw', 'claims.contribute', 'claims.read_detail',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
+/** The ones of insurance claims: nothing may list them while `/me` does not say `claimsEnabled`. */
+export const CLAIM_PERMISSIONS = ['claims.open', 'claims.withdraw', 'claims.contribute', 'claims.read_detail'] as const satisfies readonly Permission[];
 
 // The single permission table (DN-10 §4.3, as DN-11 §4.1 changes it). The backend is the one that denies; the frontend
 // only reads it to hide what a role cannot do. A member tracks the action plan but saves no analysis (DN-11 D2). On an insurance claim
@@ -74,8 +76,8 @@ export const OrgView = z.object({
 export const MeResponse = z.object({
   user: z.object({ id: z.string().min(1), email: z.string().email() }).strict(),
   organizations: z.array(OrgView), platformAdmin: z.boolean(),
-  // Both optional (0.8.0): the front ships first. `claimsEnabled` comes only while insurance claims are on, and `opsRoles` only for
-  // ARCA staff who hold one.
+  // Both optional (0.8.0): the front ships first. `claimsEnabled` comes only while insurance claims are on, and without it no claims
+  // nor notifications route may be called. `opsRoles` comes only for ARCA staff who hold one; `platformAdmin` alone also opens the queue.
   claimsEnabled: z.boolean().optional(), opsRoles: z.array(z.enum(OPS_ROLES)).optional(),
 }).strict();
 export const MemberView = z.object({
