@@ -18,7 +18,7 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 
 ## Hecho (siniestros, back)
 
-- Contrato `insurance-claims.ts` (`contracts-v0.8.0-dev.1` publicado), migración `20261231000000_insurance_claims.sql`, servicios de
+- Contrato `insurance-claims.ts` (`contracts-v0.8.0`), migración `20261231000000_insurance_claims.sql`, servicios de
   la firma y de Arca, archivos, avisos, correos con reintento y temporizador cada 5 minutos.
 - Revisión independiente (agentes) corregida. Lo más grave: el `UPDATE` del contador sin `WHERE`, que Supabase rechaza (`safeupdate`) y
   PGlite no. Un test recorre ahora todas las funciones de la base.
