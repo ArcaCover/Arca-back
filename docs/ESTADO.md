@@ -1,8 +1,29 @@
-# Estado — 2026-12-13
+# Estado — 2026-12-31
 
 Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE.md`, no aquí.
 
 ## Dónde está el trabajo
+
+- Siniestros (DN-15), rama `feat/claims` en los dos repos. Orden de publicación: DN-15 §11.
+
+## Hecho (siniestros, back)
+
+- Contrato `insurance-claims.ts` (`contracts-v0.8.0-dev.1` publicado), migración `20261231000000_insurance_claims.sql`, servicios de
+  la firma y de Arca, archivos, avisos, correos con reintento y temporizador cada 5 minutos.
+- Revisión independiente (agentes) corregida. Lo más grave: el `UPDATE` del contador sin `WHERE`, que Supabase rechaza (`safeupdate`) y
+  PGlite no. Un test recorre ahora todas las funciones de la base.
+- Un lead puede reabrir una denegación (Jesús, 2026-12-31; N10 en DN-15 §4).
+- Ensayado en un Supabase local (Postgres 17, PostgREST y Storage): `npm run test:supabase`, 40 pruebas, con la base vacía. Los
+  comandos `ops-role-cli` y `storage-bucket-cli`, dentro de la imagen de producción. El Caddyfile, en la imagen de Caddy de producción.
+
+## Lo que hace falta de una persona
+
+- Las dos alarmas de siniestros (correo abandonado, temporizador que falla) no existen hasta un `cdk deploy` (runbook §9.1).
+- Abogado: texto de transparencia, plazo de retención (`CLAIMS_RETENTION_DAYS`, hoy sin definir: no borra nada), redacción de una
+  denegación y canal para material de trabajo protegido.
+- Supabase está en el plan gratuito, que no trae copias de seguridad: decidir antes de la primera firma real.
+
+## Anterior (Prompt 29)
 
 - Rama `claude/intelligent-knuth-2wps62` (Prompt 29, sin nombrar Avvo en pantalla), sobre `main`. PR ArcaCover/Arca-back#54.
 

@@ -5,7 +5,7 @@ import { MAX_CUSTOM_ACTIONS, WebappConflict, type WebappConflictReason } from '.
  * single map (routes.ts), so the services never speak HTTP.
  */
 export const FAILURE_CODES = ['invalid_request', 'unauthorized', 'payment_required', 'forbidden', 'not_found', 'conflict', 'gone',
-  'rate_limited', 'billing_unavailable', 'auth_unavailable'] as const;
+  'too_large', 'unsupported_type', 'unprocessable', 'rate_limited', 'billing_unavailable', 'auth_unavailable', 'unavailable'] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 export class WebappFailure extends Error {
@@ -25,6 +25,7 @@ export const CONFLICTS: Record<WebappConflictReason, string> = {
   deletion_pending: 'A deletion request is already pending',
   action_limit: `An organization keeps at most ${MAX_CUSTOM_ACTIONS} actions of its own`,
   already_reviewed: 'This deletion request was already reviewed',
+  open_claim: 'This organization has an open insurance claim: it can be deleted once every claim is closed or withdrawn',
   invitation_closed: 'This invitation is no longer valid',
   sole_owner: 'You are the only owner of an organization: make someone else an owner or request its deletion first',
 };

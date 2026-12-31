@@ -223,7 +223,8 @@ describe('the webapp API in mock', () => {
       deletionPending: false, paidAccess: false });
     const me = await s.call('GET', '/me', { token: owner.token });
     expect(me.status).toBe(200);
-    expect(MeResponse.parse(me.body)).toEqual({ user: { id: owner.user.userId, email: OWNER }, organizations: [org], platformAdmin: false });
+    expect(MeResponse.parse(me.body)).toEqual({ user: { id: owner.user.userId, email: OWNER }, organizations: [org], platformAdmin: false,
+      claimsEnabled: true });
 
     // 2. Locked until paid; the organization itself stays readable.
     expect(await s.call('GET', `/orgs/${org.id}/analyses`, { token: owner.token })).toEqual(failure(402, 'payment_required'));
@@ -377,14 +378,21 @@ describe('the webapp API in mock', () => {
     const { owner, org } = await s.ownedOrg(OWNER, { paid: false });
     // Paying is how an organization gets in, and asking for its deletion needs no payment either (DN-10 §4.4). Renaming it and
     // reading its activity need none (DN-11 D5, D6): the owner keeps their trail unpaid. Nor does reading its policies: an expired
-    // policy is still the firm's document.
-    const exempt = new Set([`GET /orgs/${org.id}`, `PATCH /orgs/${org.id}`, `GET /orgs/${org.id}/billing`, `POST /orgs/${org.id}/billing/checkout`,
+    // policy is still the firm's document. Nor does taking someone out, or down a role: whoever left would keep reading, and could
+    // withdraw, the claims an unpaid firm may still report (DN-15 §5). Inviting is paid.
+    const invitationId = crypto.randomUUID();
+    const exempt = new Set([`GET /orgs/${org.id}/members`, `PATCH /orgs/${org.id}/members/${owner.user.userId}`,
+      `DELETE /orgs/${org.id}/members/${owner.user.userId}`, `DELETE /orgs/${org.id}/invitations/${invitationId}`,
+      `GET /orgs/${org.id}`, `PATCH /orgs/${org.id}`, `GET /orgs/${org.id}/billing`, `POST /orgs/${org.id}/billing/checkout`,
       `POST /orgs/${org.id}/billing/portal`, `POST /orgs/${org.id}/billing/sync`, `POST /orgs/${org.id}/deletion-request`,
       `GET /orgs/${org.id}/activity`, `GET /orgs/${org.id}/policies`, `POST /orgs/${org.id}/analyses`]);
     // The return from a checkout reaches the session lookup: one that is not this organization's is not found, never a 402.
     // Attaching an analysis reads the claim first, because an unpaid organization may attach the quote it buys: an unknown claim is 410.
-    const answers: Record<string, number> = { [`POST /orgs/${org.id}/billing/sync`]: 404, [`POST /orgs/${org.id}/analyses`]: 410 };
-    const routes = orgRoutes({ orgId: org.id, memberId: owner.user.userId, invitationId: crypto.randomUUID(),
+    // The only owner neither steps down nor leaves (409), and there is no such invitation.
+    const answers: Record<string, number> = { [`POST /orgs/${org.id}/billing/sync`]: 404, [`POST /orgs/${org.id}/analyses`]: 410,
+      [`PATCH /orgs/${org.id}/members/${owner.user.userId}`]: 409, [`DELETE /orgs/${org.id}/members/${owner.user.userId}`]: 409,
+      [`DELETE /orgs/${org.id}/invitations/${invitationId}`]: 404 };
+    const routes = orgRoutes({ orgId: org.id, memberId: owner.user.userId, invitationId,
       actionKey: `c.${crypto.randomUUID()}` });
     expect(routes.filter(([method, path]) => exempt.has(`${method} ${path}`))).toHaveLength(exempt.size);
     for (const [method, path, body] of routes.filter(([method, path]) => !exempt.has(`${method} ${path}`))) {
@@ -860,7 +868,9 @@ describe('the mock login and payment', () => {
 describe('the demo seed', () => {
   const DEMO = 'demo.arca.example';
   const SEEDED_USERS = [{ email: `owner@${DEMO}`, role: 'owner' }, { email: `admin@${DEMO}`, role: 'admin' },
-    { email: `member@${DEMO}`, role: 'member' }, { email: `viewer@${DEMO}`, role: 'viewer' }, { email: `ops@${DEMO}`, role: 'platform_admin' }];
+    { email: `member@${DEMO}`, role: 'member' }, { email: `viewer@${DEMO}`, role: 'viewer' }, { email: `ops@${DEMO}`, role: 'platform_admin' },
+    { email: `handler@${DEMO}`, role: 'claims_handler' }, { email: `lead@${DEMO}`, role: 'claims_lead' },
+    { email: `underwriter@${DEMO}`, role: 'underwriter' }];
   async function seed(s: Awaited<ReturnType<typeof mockApp>>) {
     const reply = await s.call('POST', '/__debug/seed', { debug: true });
     expect(reply.status).toBe(200);
@@ -939,7 +949,7 @@ describe('the demo seed', () => {
       .toBe(200);
     expect((await s.call('DELETE', `/orgs/${orgId}/members/${member.user.userId}`, { token: owner.token })).status).toBe(204);
     expect(await seed(s)).toEqual({ organization: { id: orgId, name: 'Robust Law (renamed)' }, users: [SEEDED_USERS[0], SEEDED_USERS[1],
-      { email: `viewer@${DEMO}`, role: 'member' }, SEEDED_USERS[4]] });
+      { email: `viewer@${DEMO}`, role: 'member' }, ...SEEDED_USERS.slice(4)] });
     expect((await organizations(s)).map(org => org.id)).toEqual([orgId]);
     // Deleted: ARCA approves the owner's request, and the next seed builds a new organization.
     const request = await s.call('POST', `/orgs/${orgId}/deletion-request`, { token: owner.token, body: { reason: 'The demo is over' } });
@@ -1004,7 +1014,8 @@ describe('the demo seed', () => {
     expect(await late.json()).toEqual({ error: 'timeout', message: expect.any(String) });
     release();
     const seeded = await until(async () => post(), response => response.status === 200);
-    expect(DebugSeedResponse.parse(await seeded.json()).users).toEqual(SEEDED_USERS);
+    // Built by hand without insurance claims, so nobody of the claims team is seeded.
+    expect(DebugSeedResponse.parse(await seeded.json()).users).toEqual(SEEDED_USERS.slice(0, 5));
     expect(await repository.listOrganizations()).toHaveLength(1);
   });
 });
@@ -1197,7 +1208,7 @@ describe('live-debug: real scans, a simulated webapp held in memory', () => {
     const s = webappCalls(app);
     const owner = await s.login(OWNER);
     expect(MeResponse.parse((await s.call('GET', '/me', { token: owner.token })).body)).toEqual({ user: { id: owner.user.userId, email: OWNER },
-      organizations: [], platformAdmin: false });
+      organizations: [], platformAdmin: false, claimsEnabled: true });
     expect((await s.call('GET', '/plans')).status).toBe(200);
     expect((await debugPost(app, '/__debug/seed')).status).toBe(404);
     expect(await s.call('POST', '/__debug/reset', { debug: true })).toEqual({ status: 200, body: { ok: true } });

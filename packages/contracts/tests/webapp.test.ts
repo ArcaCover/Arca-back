@@ -26,22 +26,28 @@ const EXPECTED: Record<Permission, Record<Role, boolean>> = {
   'billing.manage':         { owner: true,  admin: false, member: false, viewer: false },
   'org.transfer_ownership': { owner: true,  admin: false, member: false, viewer: false },
   'org.request_deletion':   { owner: true,  admin: false, member: false, viewer: false },
+  // DN-15 §5.
+  'claims.open':            { owner: true,  admin: true,  member: false, viewer: false },
+  'claims.withdraw':        { owner: true,  admin: true,  member: false, viewer: false },
+  'claims.contribute':      { owner: true,  admin: true,  member: true,  viewer: false },
+  'claims.read_detail':     { owner: true,  admin: true,  member: false, viewer: false },
 };
 const CELLS = ROLES.flatMap(role => PERMISSIONS.map(permission => [role, permission, EXPECTED[permission][role]] as const));
 
 describe('the permission matrix', () => {
-  it('has the four roles and the twelve permissions, in order', () => {
+  it('has the four roles and the sixteen permissions, in order', () => {
     expect(ROLES).toEqual(['owner', 'admin', 'member', 'viewer']);
     expect(PERMISSIONS).toEqual([
       'org.read', 'org.update', 'analysis.create', 'actions.update', 'actions.assign', 'activity.read',
       'members.invite', 'members.remove', 'members.set_role',
       'billing.manage', 'org.transfer_ownership', 'org.request_deletion',
+      'claims.open', 'claims.withdraw', 'claims.contribute', 'claims.read_detail',
     ]);
   });
 
   it('covers every role x permission combination', () => {
     expect(Object.keys(EXPECTED)).toHaveLength(PERMISSIONS.length);
-    expect(CELLS).toHaveLength(48);
+    expect(CELLS).toHaveLength(64);
   });
 
   it.each(CELLS)('the matrix is exactly DN-11 §4.1: %s / %s -> %s', (role, permission, allowed) => {

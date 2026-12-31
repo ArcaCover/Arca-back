@@ -89,6 +89,19 @@ export const SPEND_ALARMS: ReadonlyArray<{ id: string; metricName: string; descr
     description: 'A day of scans used more OpenAI tokens than SPEND_ALERT_OPENAI_TOKENS_PER_DAY: the API log line says how many' },
 ];
 
+export const CLAIMS_METRIC_NAMESPACE = 'ARCA/Claims';
+
+/**
+ * The alarms on the API's insurance claims lines (DN-15 §8; apps/api/src/claims: outbox.ts, sweep.ts and sweep-schedule.ts). `failed (`
+ * and not `failed`: every healthy run of the timer says `failed=0`.
+ */
+export const CLAIMS_ALARMS: typeof SPEND_ALARMS = [
+  { id: 'ClaimsEmailGivenUp', metricName: 'ClaimsEmailsGivenUp', terms: ['[claims] email', 'given up'],
+    description: 'An email about an insurance claim was given up after a day of tries: check Resend, and tell the firm another way' },
+  { id: 'ClaimsSweepFailed', metricName: 'ClaimsSweepFailures', terms: ['[claims] sweep', 'failed ('],
+    description: 'The insurance claims timer failed, whole or in part (reminders, targets, closings, retention, emails): the API log says where' },
+];
+
 export class ArcaDemoStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: ArcaDemoStackProps) {
     super(scope, id, props);
@@ -246,7 +259,7 @@ export class ArcaDemoStack extends cdk.Stack {
     deployRole.addToPolicy(new iam.PolicyStatement({ actions: ['ssm:GetCommandInvocation'], resources: ['*'] }));
     deployRole.addToPolicy(new iam.PolicyStatement({ actions: ['cloudformation:DescribeStacks'], resources: [this.stackId] }));
 
-    // Host health, not spend: billing and budgets stay outside this stack on purpose.
+    // Host health, and the timer of insurance claims (below); not spend: billing and budgets stay outside this stack on purpose.
     const alerts = new sns.Topic(this, 'AlertTopic', { displayName: 'ARCA API host alerts' });
     for (const email of props.alertEmails) alerts.addSubscription(new subscriptions.EmailSubscription(email));
     const statusCheck = (metricName: string) => new cloudwatch.Metric({
@@ -295,20 +308,23 @@ export class ArcaDemoStack extends cdk.Stack {
     // Provider spend past a day's threshold, mailed to the same admins as the host alerts (each confirms the subscription email).
     const spendAlerts = new sns.Topic(this, 'SpendAlertTopic', { displayName: 'ARCA scan spend alerts (API logs)' });
     for (const email of props.alertEmails) spendAlerts.addSubscription(new subscriptions.EmailSubscription(email));
-    for (const alarm of SPEND_ALARMS) {
+    const lineAlarm = (metricNamespace: string, topic: sns.Topic, alarm: (typeof SPEND_ALARMS)[number]) => {
       new logs.MetricFilter(this, `${alarm.id}Filter`, {
-        logGroup: apiLogs, metricNamespace: SPEND_METRIC_NAMESPACE, metricName: alarm.metricName,
+        logGroup: apiLogs, metricNamespace, metricName: alarm.metricName,
         filterPattern: logs.FilterPattern.allTerms(...alarm.terms), metricValue: '1',
       });
       new cloudwatch.Alarm(this, `${alarm.id}Alarm`, {
         alarmDescription: alarm.description,
-        metric: new cloudwatch.Metric({ namespace: SPEND_METRIC_NAMESPACE, metricName: alarm.metricName, statistic: 'Sum',
+        metric: new cloudwatch.Metric({ namespace: metricNamespace, metricName: alarm.metricName, statistic: 'Sum',
           period: cdk.Duration.minutes(5) }),
         threshold: 1, evaluationPeriods: 1,
         comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
         treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
-      }).addAlarmAction(new cloudwatchActions.SnsAction(spendAlerts));
-    }
+      }).addAlarmAction(new cloudwatchActions.SnsAction(topic));
+    };
+    for (const alarm of SPEND_ALARMS) lineAlarm(SPEND_METRIC_NAMESPACE, spendAlerts, alarm);
+    // To the host alerts, and no topic of their own: another one would reach nobody until each address confirmed it.
+    for (const alarm of CLAIMS_ALARMS) lineAlarm(CLAIMS_METRIC_NAMESPACE, alerts, alarm);
 
     new cdk.CfnOutput(this, 'EcrRepositoryUri', { value: repository.repositoryUri });
     new cdk.CfnOutput(this, 'InstanceId', { value: instance.instanceId });

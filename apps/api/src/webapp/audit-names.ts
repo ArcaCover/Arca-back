@@ -25,7 +25,7 @@ const TARGETS: Readonly<Record<string, 'user' | 'email' | 'scan' | 'org' | 'acti
   'org.created': 'org', 'org.renamed': 'org', 'account.deleted': 'user',
   'action.created': 'action', 'action.updated': 'action', 'action.deleted': 'action',
   'plan.updated': 'plan',
-  'platform_admin.granted': 'user', 'platform_admin.revoked': 'user',
+  'platform_admin.granted': 'user', 'platform_admin.revoked': 'user', 'ops_role.granted': 'user', 'ops_role.revoked': 'user',
 };
 type Change = NonNullable<ActivityEventView['change']>;
 const textOrNull = (value: unknown): string | null | undefined => typeof value === 'string' || value === null ? value : undefined;

@@ -68,7 +68,9 @@ export function createApp(deps: AppDeps) {
   if (deps.pilotAccessToken) {
     const expected = createHash('sha256').update(deps.pilotAccessToken).digest();
     app.use('*', async (c, next) => {
-      if (c.req.method === 'OPTIONS' || c.req.path === '/health') return next();
+      // A link to a claim's file is opened by the browser itself, which sends no header: its random, short-lived address is what guards it.
+      if (c.req.method === 'OPTIONS' || c.req.path === '/health'
+        || (c.req.method === 'GET' && c.req.path.startsWith('/__debug/claims/files/'))) return next();
       const given = createHash('sha256').update(c.req.header(PILOT_TOKEN_HEADER) ?? '').digest();
       if (!timingSafeEqual(given, expected)) return c.json({ error: 'unauthorized', message: 'This API is private' }, 401);
       return next();

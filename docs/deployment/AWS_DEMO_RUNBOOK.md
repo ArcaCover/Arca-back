@@ -230,3 +230,53 @@ A subscription made this way is not part of the template, so later deploys keep 
 in the console (CloudWatch → Log groups → `/arca/api`) or, with a profile allowed to read them,
 `aws logs tail /arca/api --region us-east-1 --since 1h --follow`; `docker compose logs` on the
 host keeps working too.
+
+### 9.1 Claims alarms
+
+Two more filters, in the namespace `ARCA/Claims`, count the lines of insurance claims (DN-15): an email
+given up after a day of tries (`[claims] email <id> given up`) and a run of the claims timer that failed,
+whole or in part (`[claims] sweep ... failed (<error>)`). They mail the addresses of the host alerts
+(step 1.2) through the same subscriptions, so there is nothing new to confirm.
+
+**A merge to `main` does not create them: they need an infrastructure deploy**, `cdk diff` and
+`cdk deploy` as in step 3. The execution policy already covers them, so no administrator is needed. Until
+that deploy, those lines are only in the log.
+
+## 10. Insurance claims: the bucket and the roles
+
+Both commands travel compiled inside the API image and run in the API's container, on the host
+(step 8). The container already has `SUPABASE_URL` and `SUPABASE_SECRET_KEY`: `activate.sh` renders
+them from `/arca/prod` into `/opt/arca/.env.demo`, which `compose.yaml` gives to the service `api` as
+its `env_file`. Nobody types or copies the key. Each command prints the host of the project it works on
+and never the key: check that it is production's before writing. Only for production: pilot keeps its
+claims in memory.
+
+The order, once the front that knows claims is live:
+
+1. The migration, from a workstation: `npm run db:push`.
+2. The back with `CLAIMS_ENABLED=false`. An older image does not have these commands.
+3. The bucket, first without `--apply`, which only says what it would do:
+
+   ```bash
+   sudo docker compose -f /opt/arca/compose.yaml --env-file /opt/arca/.env.demo exec -T api \
+     node apps/api/dist/claims/storage-bucket-cli.js
+   sudo docker compose -f /opt/arca/compose.yaml --env-file /opt/arca/.env.demo exec -T api \
+     node apps/api/dist/claims/storage-bucket-cli.js --apply
+   ```
+
+   The first one again must now answer `claim-documents is ready`. A bucket that exists is never
+   changed: one that differs, or is public, ends with exit code 1 and says why.
+4. The change of `CLAIMS_ENABLED` to `true` in `deploy/production.env`, through a pull request. With claims
+   on, the API refuses to start without the migration or the bucket, or if the bucket is public.
+5. The roles, with the founder's approval. Each person must have signed in to the webapp once. First with
+   `--dry-run`, then the same line without it:
+
+   ```bash
+   sudo docker compose -f /opt/arca/compose.yaml --env-file /opt/arca/.env.demo exec -T api \
+     node apps/api/dist/claims/ops-role-cli.js person@example.com claims_lead --dry-run
+   sudo docker compose -f /opt/arca/compose.yaml --env-file /opt/arca/.env.demo exec -T api \
+     node apps/api/dist/claims/ops-role-cli.js person@example.com claims_lead
+   ```
+
+   The roles are `claims_handler`, `claims_lead` and `underwriter`, one per run; `--revoke` takes one away.
+   Every change is written to the audit log.

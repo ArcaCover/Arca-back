@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
-import { API_LOG_GROUP_NAME, ArcaDemoStack, BILLING_ALARMS, HOST_AMI_ID, SPEND_ALARMS, STACK_ROLE_BOUNDARY } from './arca-demo-stack.js';
+import { API_LOG_GROUP_NAME, ArcaDemoStack, BILLING_ALARMS, CLAIMS_ALARMS, HOST_AMI_ID, SPEND_ALARMS, STACK_ROLE_BOUNDARY } from './arca-demo-stack.js';
 
 const template = () => Template.fromStack(new ArcaDemoStack(new cdk.App(), 'TestStack', {
   env: { account: '111111111111', region: 'us-east-1' },
@@ -35,6 +35,46 @@ describe('AWS demo infrastructure', () => {
         MetricTransformations: [Match.objectLike({ MetricName: alarm.metricName, MetricNamespace: 'ARCA/Spend' })] });
     }
     output.resourceCountIs('AWS::SNS::Subscription', 4);
+  });
+
+  describe('claims alarms on the API logs (DN-15 §8)', () => {
+    // The lines apps/api/src/claims writes (outbox.ts, sweep.ts, sweep-schedule.ts), with the alarm each one must raise.
+    const LINES: Array<[string, string | null]> = [
+      ['[claims] email 3f0c given up (MailerError)', 'ClaimsEmailGivenUp'],
+      ['[claims] sweep failed (StoreDown)', 'ClaimsSweepFailed'],
+      ['[claims] sweep claims failed (Error)', 'ClaimsSweepFailed'],
+      ['[claims] sweep claim 3f0c failed (Error)', 'ClaimsSweepFailed'],
+      ['[claims] sweep emails failed (Error)', 'ClaimsSweepFailed'],
+      // Lines that are no alarm: the timer says how many failed in every run, and the emails of a change go out with the next run too.
+      ['[claims] sweep done sent=1 retried=0 abandoned=0 reminded=0 held=0 missed=0 closed=0 purged=0 failed=0 duration_ms=42', null],
+      ['[claims] emails failed (Error)', null],
+      ['[billing] reconcile failed (BillingUnavailable); next run in 24 h', null],
+    ];
+
+    it('turns each alarming line into exactly its metric, and the rest into none', () => {
+      const filters = Object.values(template().findResources('AWS::Logs::MetricFilter')).map(filter => ({
+        terms: [...(filter.Properties.FilterPattern as string).matchAll(/"([^"]*)"/g)].map(match => match[1]!),
+        metric: (filter.Properties.MetricTransformations as Array<{ MetricNamespace: string; MetricName: string; MetricValue: string }>)[0]!,
+      })).filter(filter => filter.metric.MetricNamespace === 'ARCA/Claims');
+      expect(filters).toHaveLength(CLAIMS_ALARMS.length);
+      for (const [line, id] of LINES) {
+        const hits = filters.filter(filter => filter.terms.every(term => line.includes(term))).map(filter => filter.metric);
+        expect(hits, line).toEqual(id ? [{ MetricNamespace: 'ARCA/Claims', MetricValue: '1',
+          MetricName: CLAIMS_ALARMS.find(alarm => alarm.id === id)!.metricName }] : []);
+      }
+    });
+
+    it('mails the addresses of the host alerts, with no topic of its own to confirm', () => {
+      const output = template();
+      const host = Object.entries(output.findResources('AWS::SNS::Topic')).find(([, topic]) => topic.Properties.DisplayName === 'ARCA API host alerts')![0];
+      const alarms = Object.values(output.findResources('AWS::CloudWatch::Alarm')).filter(alarm => alarm.Properties.Namespace === 'ARCA/Claims');
+      expect(alarms.map(alarm => alarm.Properties.MetricName).sort()).toEqual(CLAIMS_ALARMS.map(alarm => alarm.metricName).sort());
+      for (const alarm of alarms) {
+        expect(alarm.Properties).toMatchObject({ Statistic: 'Sum', Period: 300, Threshold: 1, EvaluationPeriods: 1,
+          ComparisonOperator: 'GreaterThanOrEqualToThreshold', TreatMissingData: 'notBreaching', AlarmActions: [{ Ref: host }] });
+      }
+      output.resourceCountIs('AWS::SNS::Topic', 3);
+    });
   });
 
   it('caps every role of the stack with the boundary that the execution policy requires', () => {
@@ -162,7 +202,7 @@ describe('AWS demo infrastructure', () => {
       const filters = Object.values(output.findResources('AWS::Logs::MetricFilter')).map(filter => ({
         pattern: filter.Properties.FilterPattern as string,
         metric: (filter.Properties.MetricTransformations as Array<{ MetricNamespace: string; MetricName: string; MetricValue: string }>)[0]!,
-      })).filter(filter => filter.metric.MetricNamespace !== 'ARCA/Spend');
+      })).filter(filter => !['ARCA/Spend', 'ARCA/Claims'].includes(filter.metric.MetricNamespace));
       for (const filter of filters) expect(filter.metric).toMatchObject({ MetricNamespace: 'ARCA/Billing', MetricValue: '1' });
       const metricOf = Object.fromEntries(BILLING_ALARMS.map(alarm => [alarm.id, alarm.metricName]));
       for (const [line, alarm] of LINES) {
