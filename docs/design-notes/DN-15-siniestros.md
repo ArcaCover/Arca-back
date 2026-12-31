@@ -1,6 +1,6 @@
 # DN-15 — Siniestros (claims) de punta a punta
 
-Fecha: 2026-12-30. Estado: diseño, pendiente de aprobación. No hay código escrito.
+Fecha: 2026-12-30. Estado: aprobado por Jesús el 2026-12-31.
 
 Fuentes, en este orden de autoridad:
 
@@ -80,8 +80,8 @@ Valen las 19 filas del spec §1.1, más estas:
 | N8 | `settlement_agreed` o `payment_pending` → `response_active` | Lead | Nota obligatoria. Corregir un monto; el anterior queda en el historial |
 | N9 | `resolved` → `reopened` → `triage` | Lead | Igual que la fila 19, sin esperar al cierre automático |
 
-N7, N8 y N9, y los pedidos de información tras aceptar (abajo), los propuso la revisión del diseño. **Por confirmar por el
-founder.**
+N7, N8 y N9, y los pedidos de información tras aceptar (abajo), los propuso la revisión del diseño y Jesús los aprobó el
+2026-12-31.
 
 Reglas:
 
