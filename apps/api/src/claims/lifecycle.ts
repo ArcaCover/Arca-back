@@ -1,7 +1,8 @@
-import { CLAIM_DEADLINE_KINDS, isCircumstance, type ClaimState, type FnolSubmission } from '@arca/contracts';
+import { CLAIM_DEADLINE_KINDS, CLAIM_DEADLINES_MAX, isCircumstance, type ClaimState, type FnolSubmission } from '@arca/contracts';
 import type { PolicyRecord } from '../assessment/repository.js';
 import { addBusinessDays, addDays, daysBetween, newYorkDay, newYorkInstant } from './calendar.js';
 import { claimsConfig } from './config.js';
+import { refuse } from './failure.js';
 import type { ClaimChange, ClaimPatch, ClaimRecord } from './types.js';
 
 // What follows from a move by itself: the seal of the report, the clocks and the dates of closing (DN-15 §4, §6). Both sides, the
@@ -95,6 +96,10 @@ export function withDemand(claim: ClaimRecord, demand: Demand | null, deadlines:
   const known = new Set(claim.report.deadlines.map(deadline => `${deadline.kind}:${deadline.date}`));
   const report = { ...claim.report, ...(demand ? { demand: { exists: true, kind: demand.kind, receivedDate: demand.receivedDate } } : {}),
     deadlines: [...claim.report.deadlines, ...deadlines.filter(deadline => !known.has(`${deadline.kind}:${deadline.date}`))] };
+  // Each list fits, but not always both together, and a report with more than its limit could not be read again.
+  if (report.deadlines.length > CLAIM_DEADLINES_MAX) {
+    throw refuse('claim_incomplete', `Missing or not valid: deadlines (a claim holds at most ${CLAIM_DEADLINES_MAX})`);
+  }
   return { report, urgent: isUrgent(report) };
 }
 /** A circumstance becomes a claim, by either side. `reported_at` stays: the notice is what locked the cover. */

@@ -1,4 +1,5 @@
 import type { EnrollRequest, EnrollResponse, MeResponse } from '@arca/contracts';
+import type { AuditTrail } from './audit-trail.js';
 import type { AppUser } from './auth.js';
 import { AuthAdminUnavailable, type AuthAdmin } from './auth-admin.js';
 import { timestampOf, type Clock } from './common.js';
@@ -25,7 +26,8 @@ export type AccountDeps = {
    */
   authAdmin?: AuthAdmin;
   /** Who holds a claims role at ARCA. Present exactly when insurance claims are on. */
-  opsRoles?: Pick<ClaimsRepository, 'opsRoles'>;
+  opsRoles?: Pick<ClaimsRepository, 'opsRoles' | 'revokeOpsRole'>;
+  audit: Pick<AuditTrail, 'actor'>;
   clock: Clock;
 };
 
@@ -74,6 +76,8 @@ export class AccountService {
    * DELETE /me (DN-13 §4.8). The store closes the account in one step, refusing a sole owner (409); then the Auth user goes,
    * which drops its sessions and refresh tokens. That second step is tried twice; if it still fails the account is closed already
    * (every route answers 401 to it) and the answer is 503, so the front asks again with the same token: both steps are idempotent.
+   * In between, the person loses their claims roles at ARCA (DN-15 §5). A failure there does not keep the Auth user alive: the rest
+   * is done, and the same 503 asks for the call that finishes it.
    */
   async deleteAccount(user: AppUser): Promise<void> {
     const admin = this.requireAuthAdmin();
@@ -81,10 +85,11 @@ export class AccountService {
     // from here on.
     if (!(await this.deps.profiles.getProfile(user.userId))) await this.ensureProfile(user);
     await orConflict(this.deps.profiles.deleteAccount(user.userId, this.timestamp()));
+    const rolesGone = await this.revokeOpsRoles(user.userId);
     for (let attempt = 1; ; attempt++) {
       try {
         await admin.deleteUser(user.userId);
-        return;
+        break;
       } catch (error) {
         if (!(error instanceof AuthAdminUnavailable)) throw error;
         if (attempt === 2) {
@@ -92,6 +97,22 @@ export class AccountService {
           throw fail('auth_unavailable', 'Your account was closed, but signing it out everywhere failed; try again');
         }
       }
+    }
+    if (!rolesGone) throw fail('auth_unavailable', 'Your account was closed, but removing its roles at ARCA failed; try again');
+  }
+
+  /** Every claims role of an account that was just closed, as its owner's own act. False when the store failed: some may be left. */
+  private async revokeOpsRoles(userId: string): Promise<boolean> {
+    const { opsRoles: store, audit } = this.deps;
+    try {
+      for (const role of await store?.opsRoles(userId) ?? []) {
+        await store!.revokeOpsRole(userId, role, { actor: audit.actor(userId, 'member'), at: this.timestamp() });
+      }
+      return true;
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'unknown error';
+      console.error(`[claims] account ${userId} was closed but its ops roles were not revoked (${name}); DELETE /me again retries`);
+      return false;
     }
   }
 

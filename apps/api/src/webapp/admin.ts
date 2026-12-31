@@ -10,6 +10,7 @@ import { asUuid, deletionView, iso, planView, timestampOf, type Clock } from './
 import { fail, orConflict } from './failure.js';
 import type { MembershipService } from './memberships.js';
 import type { OrgAccess } from './org-access.js';
+import type { OrganizationService } from './organizations.js';
 import { catalogModeOf, catalogPatchOf } from './plans.js';
 import type { AnalysesRepository, AuditLog, BillingRepository, DeletionRequestsRepository, MembersRepository, OrganizationsRepository,
   PlansRepository } from './types.js';
@@ -31,6 +32,8 @@ export type AdminDeps = {
   memberships: Pick<MembershipService, 'memberViews'>;
   /** Each organization's current plan, for the metrics. */
   actionPlan: Pick<ActionPlanService, 'statuses'>;
+  /** What stops a deletion from being asked for stops its approval too. */
+  organizations: Pick<OrganizationService, 'requireNoOpenClaim'>;
   /** An approved deletion stops the charges. */
   billing: Pick<BillingService, 'cancelSubscription'>;
   /** A new price is created in the catalog of the key's mode. */
@@ -111,6 +114,8 @@ export class AdminService {
     const request = requestId && await this.deps.deletions.getDeletionRequest(requestId);
     if (!request) throw fail('not_found', 'Deletion request not found');
     if (request.status !== 'pending') throw fail('conflict', 'This deletion request was already reviewed');
+    // A claim may have been opened since the deletion was asked for. The request stays pending; rejecting it is always possible.
+    if (decision === 'approve') await this.deps.organizations.requireNoOpenClaim(request.org_id);
     const status = decision === 'approve' ? 'approved' : 'rejected';
     const at = this.timestamp();
     // The review, the deletion mark and the audit are one step; the second of two reviews that race is the same 409 (DN-13 §5.4).

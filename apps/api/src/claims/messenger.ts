@@ -35,10 +35,11 @@ export class ClaimMessenger {
         dedupe_key: `${claim.id}:${kind}:${occurrence}:email:${address}` })),
     };
   }
-  /** To the handler of the claim; to the leads while it has none. In the app only. */
+  /** To the handler of the claim; to the leads while it has none, or has one who lost the role and so can no longer open it. In the app only. */
   async toAssignee(claim: ClaimRecord, kind: ClaimNoticeKind, occurrence: string, details: Details = {}): Promise<ClaimMessages> {
-    return claim.assigned_to ? this.staff(claim, kind, occurrence, [claim.assigned_to], details)
-      : this.toRole('claims_lead', claim, kind, occurrence, details);
+    const [handlers, leads] = await Promise.all([this.deps.claims.opsHolders('claims_handler'), this.deps.claims.opsHolders('claims_lead')]);
+    const assignee = [...handlers, ...leads].find(userId => userId === claim.assigned_to);
+    return this.staff(claim, kind, occurrence, assignee ? [assignee] : leads, details);
   }
   /** To everyone at ARCA with a role. In the app only. */
   async toRole(role: OpsRole, claim: ClaimRecord, kind: ClaimNoticeKind, occurrence: string, details: Details = {}): Promise<ClaimMessages> {

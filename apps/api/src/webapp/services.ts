@@ -79,8 +79,8 @@ export function composeWebapp(deps: WebappDeps, options: { auditAsSystem?: boole
   const auditNames = new AuditNames({ profiles: repo, orgs: repo, scans: deps.scans, actionPlan });
   const organizations = new OrganizationService({ access, orgs: repo, analyses: repo, claimTickets: repo, deletions: repo, audit,
     auditLog: repo, auditNames, scans: deps.scans, assessments: deps.assessments, sessionSecret: deps.sessionSecret,
-    isDurableScan: deps.isDurableScan, bindingEnabled: deps.bindingEnabled, ensureProfile, clock });
-  accounts = new AccountService({ profiles: repo, orgs: repo, admins: repo, organizations, opsRoles: deps.claims?.repository,
+    insuranceClaims: deps.claims?.repository, isDurableScan: deps.isDurableScan, bindingEnabled: deps.bindingEnabled, ensureProfile, clock });
+  accounts = new AccountService({ profiles: repo, orgs: repo, admins: repo, organizations, opsRoles: deps.claims?.repository, audit,
     enrollableInvitation: token => memberships.enrollableInvitation(token), authAdmin: deps.authAdmin, clock });
   memberships = new MembershipService({ access, members: repo, invitations: repo, orgs: repo, profiles: repo, organizations,
     ensureProfile, audit, notifier: deps.notifier ?? NO_INVITATION_NOTIFIER, appBaseUrl: deps.appBaseUrl, clock });
@@ -89,7 +89,7 @@ export function composeWebapp(deps: WebappDeps, options: { auditAsSystem?: boole
   const billing = new BillingService({ access, orgs: repo, store: repo, plans: repo, audit, organizations, provider: deps.billing,
     appBaseUrl: deps.appBaseUrl, clock, policies: () => policies });
   const admin = new AdminService({ access, orgs: repo, members: repo, analyses: repo, deletions: repo, subscriptions: repo, plans: repo,
-    auditLog: repo, audit, auditNames, memberships, actionPlan, billing, provider: deps.billing, clock });
+    auditLog: repo, audit, auditNames, memberships, actionPlan, organizations, billing, provider: deps.billing, clock });
   const claims = deps.claims && composeClaims(deps.claims, { access, appBaseUrl: deps.appBaseUrl, clock, policies: deps.assessments,
     ensureProfile, repository: repo });
   return { access, accounts, organizations, memberships, billing, actionPlan, admin, policies, claims, deps,

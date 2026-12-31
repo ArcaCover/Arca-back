@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import { EMPTY_FNOL, type FnolSubmission, type OpsRole, type Role } from '@arca/contracts';
+import type { FnolSubmission, OpsRole, Role } from '@arca/contracts';
 import { InMemoryAssessmentRepository, type PolicyRecord } from '../../src/assessment/repository.js';
 import { InMemoryClaimsRepository } from '../../src/claims/in-memory.js';
 import { MemoryDocumentStore } from '../../src/claims/document-store.js';
@@ -32,10 +32,9 @@ export function issuedPolicy(orgId: string, change: Partial<PolicyRecord> = {}):
 }
 /** A complete report, of a client's written demand; `change` replaces whole fields. A demand still needs its document uploaded. */
 export function fullReport(change: Partial<FnolSubmission> = {}): FnolSubmission {
-  return { ...EMPTY_FNOL, awarenessDate: '2027-01-10', occurrenceDate: '2026-12-20', category: 'ai_malpractice',
-    description: 'The research assistant cited two cases that do not exist.', aiTool: 'A legal research assistant', claimant: 'A former client',
-    demand: { exists: true, kind: 'written', receivedDate: '2027-01-10' }, amountCents: 5_000_000,
-    contact: { name: 'Dana Reyes', email: 'dana@firm.example', phone: '+1 305 555 0100' }, ...change } as FnolSubmission;
+  return { awarenessDate: '2027-01-10', demand: { exists: true, kind: 'demand_letter', receivedDate: '2027-01-10' }, incidentCategory: 'work_product_harm',
+    shortDescription: 'The research assistant cited two cases that do not exist.', aiSystems: [{ vendor: 'Acme', tool: 'Research Assistant', version: null }],
+    contact: { name: 'Dana Reyes', email: 'dana@firm.example', phone: '+1 305 555 0100' }, deadlines: [], ...change };
 }
 
 /** The whole webapp in memory with insurance claims on, a clock the test moves, and the same routes production serves. */
