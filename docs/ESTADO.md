@@ -5,6 +5,11 @@ Se actualiza al terminar cada tarea (CLAUDE.md §9). Lo permanente va en `CLAUDE
 ## Dónde está el trabajo
 
 - Siniestros (DN-15), rama `feat/claims` en los dos repos. Orden de publicación: DN-15 §11.
+- **En pilot desde el 2026-12-31** (front #75, back #62). **Producción espera a que Jesús lo diga:** front #76 y back #61 abiertas, sin
+  fusionar; falta el tag final `contracts-v0.8.0`, la migración, el bucket y los roles.
+- En pilot los archivos pasan solo hasta 32 KB: usa el Caddy de producción, que sigue sin el cambio de #61.
+- Cada despliegue a pilot con migración deja colgado su PostgREST (PGRST003, desde el 2026-12-15) y la API no arranca. Se arregla
+  reiniciando `arca-pilot-rest-1` y relanzando el trabajo. Pendiente: que `deploy/activate.sh` lo reinicie después de migrar.
 
 ## Hecho (siniestros, back)
 
