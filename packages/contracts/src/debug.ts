@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { DomainResolution, Layer1Result, ScanStatus } from './layer1.js';
+import { GRANTABLE_OPS_ROLES } from './insurance-claims.js';
 import { ROLES } from './webapp.js';
 
 // The debug contract is reachable only through the `@arca/contracts/debug` subpath. It is not re-exported from
@@ -96,7 +97,7 @@ export type DebugScanState = z.infer<typeof DebugScanState>;
  */
 export const DebugSeedResponse = z.object({
   organization: z.object({ id: z.string().min(1), name: z.string().min(1) }).strict(),
-  users: z.array(z.object({ email: z.string().email(), role: z.enum([...ROLES, 'platform_admin']) }).strict()).min(1),
+  users: z.array(z.object({ email: z.string().email(), role: z.enum([...ROLES, 'platform_admin', ...GRANTABLE_OPS_ROLES]) }).strict()).min(1),
 }).strict();
 export type DebugSeedResponse = z.infer<typeof DebugSeedResponse>;
 
