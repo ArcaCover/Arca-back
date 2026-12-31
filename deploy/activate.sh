@@ -36,6 +36,10 @@ if [ "$(cat "$payload/target" 2>/dev/null || echo production)" = "pilot" ]; then
   docker compose -f compose.pilot.yaml --env-file .env.pilot up --detach --remove-orphans --wait --wait-timeout 240 db
   # A new migration in this image reaches pilot's database before the API that needs it starts.
   docker compose -f compose.pilot.yaml --env-file .env.pilot exec -T db arca-migrate
+  # PostgREST starts again with every deploy: one that has lost its database connections stays up and answers PGRST003, and the API,
+  # which reads the database at start, does not start (2026-12-15 and 2026-12-31). Its proxy too: it mounts its Caddyfile as a single
+  # file, so the container that is running keeps the old one.
+  docker compose -f compose.pilot.yaml --env-file .env.pilot up --detach --no-deps --force-recreate --wait --wait-timeout 60 rest rest-proxy
   docker compose -f compose.pilot.yaml --env-file .env.pilot up --detach --remove-orphans --wait --wait-timeout 240
   docker image prune --all --force >/dev/null
   echo "Deployed pilot $image"
