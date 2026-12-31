@@ -5,7 +5,14 @@
 
 :8000 {
 	handle_path /rest/v1/* {
-		reverse_proxy rest:3000
+		reverse_proxy rest:3000 {
+			transport http {
+				# Under PostgREST's own 30 s. It closes a connection idle for 30 to 60 s, and a request that arrives on it at that
+				# moment can take a database connection with it for good (nikita-volkov/hasql-pool#60; fixed in PostgREST 18).
+				# With the default, 2 minutes, pilot lost its five in 10 to 14 days and answered PGRST003 until a restart.
+				keepalive 20s
+			}
+		}
 	}
 	respond 404
 }

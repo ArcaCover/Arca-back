@@ -159,10 +159,15 @@ describe('deploy/activate.sh and the Caddyfile', () => {
     const again = at('if ! proxy_is_current; then', up), recreate = at('up --detach --no-deps --force-recreate', again);
     expect(script.slice(recreate, script.indexOf('\n', recreate))).toMatch(/ proxy$/);
     // Never in every deploy, which would cut the site each time.
-    expect(script.match(/--force-recreate/g)).toHaveLength(1);
+    expect(script.slice(at('exit 0')).match(/--force-recreate/g)).toHaveLength(1);
     expect(at('\nfi', again)).toBeGreaterThan(recreate);
   });
-  it('leaves the proxy out of a pilot deploy', () => {
-    expect(script.slice(0, script.indexOf('exit 0'))).not.toContain('proxy');
+  it("leaves production's proxy out of a pilot deploy", () => {
+    // Pilot recreates its own rest-proxy (deploy-pilot-rest.test.ts); every command it runs names its own Compose project.
+    const pilot = script.slice(0, at('exit 0'));
+    const commands = pilot.split('\n').map(line => line.trim()).filter(line => line.startsWith('docker compose '));
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) expect(command).toMatch(/^docker compose -f compose\.pilot\.yaml --env-file \.env\.pilot /);
+    expect(pilot).not.toMatch(/proxy_is_current| proxy$/m);
   });
 });

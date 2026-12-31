@@ -23,7 +23,7 @@ Corre en el mismo EC2 que producción, como un proyecto de Compose aparte (`arca
 |---|---|---|
 | `api-pilot` | La API, en live-debug | 1.2 GB |
 | `db` | Postgres 16 | 384 MB |
-| `rest` | PostgREST 12 | 96 MB |
+| `rest` | PostgREST 12; se reinicia en cada despliegue, con `rest-proxy` | 96 MB |
 | `rest-proxy` | Caddy: sirve PostgREST bajo `/rest/v1`, como Supabase | 48 MB |
 
 **Base de datos**
