@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { DirectorySource, Layer1Pipeline, Layer1Result, WebsiteSource } from '@arca/contracts';
-import { DEBUG_REQUEST_HEADER, DebugModeResponse, DebugScanState, DebugScenario, isInjected,
+import { DEBUG_REQUEST_HEADER, DebugAdvanceClaims, DebugModeResponse, DebugScanState, DebugScenario, isInjected,
   type DebugSeedResponse } from '@arca/contracts/debug';
 import { verifySessionToken } from '../auth/session-token.js';
 import type { AssessmentAgent } from '../assessment/service.js';
@@ -12,6 +12,7 @@ import type { MockBillingProvider } from '../webapp/billing.js';
 import type { InMemoryWebappRepository } from '../webapp/in-memory.js';
 import type { MemoryMailer } from '../webapp/mailer.js';
 import type { InMemoryAuthAdmin } from '../webapp/auth-admin.js';
+import type { SimulatedClaims } from '../claims/debug.js';
 import type { WebappServices } from '../webapp/services.js';
 import type { RoutingAssessmentRepository, RoutingScanRepository } from './isolation.js';
 import { describeDemo, seedDemo, type SeedDeps, type SeededDemo } from './seed.js';
@@ -71,7 +72,7 @@ export function createDebugTools(options: {
    * invitations the simulated webapp sent; a reset forgets them with the rest of its memory.
    */
   webapp?: { auth: MockAppAuth; billing: MockBillingProvider; services: WebappServices; repository: InMemoryWebappRepository;
-    mailer?: MemoryMailer; authAdmin?: InMemoryAuthAdmin };
+    mailer?: MemoryMailer; authAdmin?: InMemoryAuthAdmin; claims?: SimulatedClaims };
   /** How long a seed request waits before it answers 504; the run itself goes on. */
   seedTimeoutMs?: number;
 }): DebugTools {
@@ -180,6 +181,7 @@ export function createDebugTools(options: {
         webapp?.repository.clear();
         webapp?.mailer?.clear();
         webapp?.authAdmin?.clear();
+        webapp?.claims?.clear();
         if (options.mode === 'mock') {
           scans.overlay.clear();
           assessments.overlay.clear();
@@ -226,6 +228,25 @@ export function createDebugTools(options: {
         }
         return c.json({ ok: true });
       });
+      const { claims } = webapp;
+      if (claims) {
+        app.post('/claims/advance', async c => {
+          const refused = withoutDebugHeader(c, 'Moving the claims clock');
+          if (refused) return refused;
+          const body = DebugAdvanceClaims.safeParse(await c.req.json().catch(() => null));
+          if (!body.success) return c.json({ error: 'invalid_request', message: 'A whole number of hours is required' }, 400);
+          const now = claims.advance(body.data.hours);
+          await webapp.services.claims!.sweep.run();
+          return c.json({ now: new Date(now).toISOString() });
+        });
+        // Stands in for the signed link of Supabase Storage: always a download, never rendered here.
+        app.get('/claims/files/:token', c => {
+          const file = claims.documents.open(c.req.param('token'));
+          if (!file) return c.json({ error: 'not_found', message: 'This link expired' }, 404);
+          return c.body(new Uint8Array(file.bytes), 200, { 'Content-Type': file.contentType, 'X-Content-Type-Options': 'nosniff',
+            'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}` });
+        });
+      }
       if (!seedPieces) return app;
       // The demo organization (DN-11 §4.6): a paid one with a user of each role, built through the real flow. Asking again
       // returns it as the demo left it; a new one is built only when there is none, it was deleted or a reset forgot it.

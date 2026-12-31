@@ -1,4 +1,5 @@
 import type { createStorageClient } from '../repositories/supabase.js';
+import type { ClaimsRepository, DocumentStore } from '../claims/types.js';
 import type { JwksFetcher } from './auth.js';
 import { SupabaseAuthAdmin, type AuthAdmin } from './auth-admin.js';
 import type { BillingProvider } from './billing.js';
@@ -21,6 +22,9 @@ export type RealWebappAdapters = {
   authAdmin?: (client: StorageClient) => AuthAdmin;
   /** T14: the Stripe provider. `mode` is what the key's prefix says; loadEnv already refused a key that does not fit the mode. */
   billing?: (config: { secretKey: string; webhookSecret: string; mode: 'live' | 'test'; appBaseUrl: string }) => BillingProvider;
+  /** Insurance claims, needed only with CLAIMS_ENABLED=true: their store, and the private bucket with their files. */
+  claims?: (client: StorageClient) => ClaimsRepository;
+  claimDocuments?: (config: { url: string; key: string; bucket: string }) => DocumentStore;
   /** SES v2 SendEmail, needed only with EMAIL_PROVIDER=ses. See `SesMailer` for the wiring with `@aws-sdk/client-sesv2`. */
   sesSendEmail?: SesSendEmail;
   /** The fetch ResendMailer posts with (EMAIL_PROVIDER=resend); the default is the global fetch. The tests inject one. */

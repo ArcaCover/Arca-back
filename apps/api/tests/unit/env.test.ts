@@ -385,3 +385,18 @@ describe('BINDING_ENABLED', () => {
     expect(value('pilot/pilot.env')).toBe('true');
   });
 });
+
+describe('CLAIMS_ENABLED', () => {
+  const value = (file: string) => /^CLAIMS_ENABLED=(.*)$/m.exec(readFileSync(new URL(`../../../../deploy/${file}`, import.meta.url), 'utf8'))?.[1];
+  it('is on with the simulated webapp unless told otherwise, and never without a webapp', () => {
+    expect(loadEnv({ ...base, ARCA_MODE: 'mock' }).claimsEnabled).toBe(true);
+    expect(loadEnv({ ...base, ARCA_MODE: 'mock', CLAIMS_ENABLED: 'false' }).claimsEnabled).toBe(false);
+    expect(loadEnv({ ...base, SOURCE_MODE: 'mock', STORAGE_BACKEND: 'memory', CLAIMS_ENABLED: 'true' }).claimsEnabled).toBe(false);
+    expect(() => loadEnv({ ...base, ARCA_MODE: 'mock', CLAIMS_ENABLED: 'yes' })).toThrow();
+  });
+  it('is said out loud by both deployments, and neither purges a file yet', () => {
+    expect(value('production.env')).toBe('false');
+    expect(value('pilot/pilot.env')).toBe('true');
+    expect(loadEnv({ ...base, ARCA_MODE: 'mock' }).CLAIMS_RETENTION_DAYS).toBeUndefined();
+  });
+});

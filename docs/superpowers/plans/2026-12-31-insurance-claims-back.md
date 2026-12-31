@@ -43,14 +43,14 @@ apps/api/src/claims/
   config.ts            CLAIMS_CONFIG by version
   calendar.ts          business days and deadlines in New York
   machine.ts           CLAIM_MOVES: the allowed moves, who makes them
-  change.ts            helpers that build a ClaimChange (seal, notices, clocks)
+  lifecycle.ts         what follows from a move: the seal, the clocks, the policy, sending and converting
   in-memory.ts         InMemoryClaimsRepository
   supabase.ts          SupabaseClaimsRepository
   access.ts            ClaimsAccess: ops roles and who may read a case
   firm-service.ts      FirmClaimsService      firm-view.ts
   ops-service.ts       OpsClaimsService       ops-view.ts      ops-commands.ts
   documents.ts         ClaimDocumentsService  document-store.ts  file-type.ts
-  recipients.ts        who is told of each event
+  messenger.ts         who is told of each event
   emails.ts            templates              outbox.ts        sending with retries
   sweep.ts             reminders, on_hold, targets, closing, retention
   sweep-schedule.ts    the timer
@@ -101,9 +101,9 @@ Tables: the thirteen of DN-15 §6. RPCs: `create_insurance_claim`, `apply_insura
 
 ### Task 3: The firm's side
 
-**Files:** `firm-service.ts`, `firm-view.ts`, `change.ts`; `tests/unit/claims-firm.test.ts`, `tests/integration/claims-firm-routes.test.ts`.
+**Files:** `firm-service.ts`, `firm-view.ts` (it reuses `lifecycle.ts` from Task 1); `tests/unit/claims-firm.test.ts`, `tests/integration/claims-firm-routes.test.ts`.
 
-**Interfaces — produces** `FirmClaimsService` with `list`, `create`, `view`, `save`, `submit`, `convert`, `withdraw`, `answerInfo`, `requestReview`, `settings`, `updateSettings`, each `(user, orgId, …)` and answering the contract's type; and in `change.ts` `submission(claim, policies, now)` and `conversion(claim, demand, now)`, which Task 4 reuses.
+**Interfaces — produces** `FirmClaimsService` with `list`, `create`, `view`, `save`, `submit`, `convert`, `withdraw`, `answerInfo`, `requestReview`, `settings`, `updateSettings`, each `(user, orgId, …)` and answering the contract's type.
 
 - [ ] Policy attached: the one in force on the New York day; otherwise the last that ended; none, `claim_no_policy`. A store that cannot read policies answers 503, never `claim_no_policy`.
 - [ ] Tests by role: owner and admin `full`; member `contributor` with the open request, no answers and no content; viewer `status`. Drafts are 404 for member and viewer. An id of another organization is 404.
@@ -136,9 +136,9 @@ Tables: the thirteen of DN-15 §6. RPCs: `create_insurance_claim`, `apply_insura
 
 ### Task 6: Notices, emails and the timer
 
-**Files:** `recipients.ts`, `emails.ts`, `outbox.ts`, `sweep.ts`, `sweep-schedule.ts`; `tests/unit/claims-notices.test.ts`, `claims-emails.test.ts`, `claims-sweep.test.ts`.
+**Files:** `messenger.ts`, `emails.ts`, `outbox.ts`, `sweep.ts`, `sweep-schedule.ts`; `tests/unit/claims-notices.test.ts`, `claims-emails.test.ts`, `claims-sweep.test.ts`.
 
-**Interfaces — produces** `ClaimRecipients.firm(claim)`, `.assignee(claim)`, `.leads()`, used by Tasks 3 and 4 through `change.ts`; `NoticesService.list(user)`, `.read(user, ids)`; `ClaimOutbox.flush()`; `sweepClaims(now): Promise<SweepReport>`; `scheduleClaimsSweep(run)` in the shape of `reconcile-schedule.ts`, first after 1 minute and then every 5.
+**Interfaces — produces** `NoticesService`, `ClaimOutbox.flush()` and `.sendSoon()`, `ClaimsSweep.run()`; `ClaimMessenger` comes from Task 1; `scheduleClaimsSweep(run)` in the shape of `reconcile-schedule.ts`, first after 1 minute and then every 5.
 
 - [ ] An email has the case number, what happened, the due date and a link to the claim. A test renders every kind and checks that no field of the report, the decision or a document appears, and that the subject of a decision does not say which.
 - [ ] Owners always; admins with the switch; the claim contact by email, in the app only if a member; closed accounts skipped; one email per address.

@@ -223,7 +223,8 @@ describe('the webapp API in mock', () => {
       deletionPending: false, paidAccess: false });
     const me = await s.call('GET', '/me', { token: owner.token });
     expect(me.status).toBe(200);
-    expect(MeResponse.parse(me.body)).toEqual({ user: { id: owner.user.userId, email: OWNER }, organizations: [org], platformAdmin: false });
+    expect(MeResponse.parse(me.body)).toEqual({ user: { id: owner.user.userId, email: OWNER }, organizations: [org], platformAdmin: false,
+      claimsEnabled: true });
 
     // 2. Locked until paid; the organization itself stays readable.
     expect(await s.call('GET', `/orgs/${org.id}/analyses`, { token: owner.token })).toEqual(failure(402, 'payment_required'));
@@ -1197,7 +1198,7 @@ describe('live-debug: real scans, a simulated webapp held in memory', () => {
     const s = webappCalls(app);
     const owner = await s.login(OWNER);
     expect(MeResponse.parse((await s.call('GET', '/me', { token: owner.token })).body)).toEqual({ user: { id: owner.user.userId, email: OWNER },
-      organizations: [], platformAdmin: false });
+      organizations: [], platformAdmin: false, claimsEnabled: true });
     expect((await s.call('GET', '/plans')).status).toBe(200);
     expect((await debugPost(app, '/__debug/seed')).status).toBe(404);
     expect(await s.call('POST', '/__debug/reset', { debug: true })).toEqual({ status: 200, body: { ok: true } });

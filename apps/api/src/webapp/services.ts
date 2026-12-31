@@ -1,4 +1,5 @@
 import { newYorkDay, type AssessmentRepository } from '../assessment/repository.js';
+import { composeClaims, type ClaimsConfigDeps, type ClaimsServices } from '../claims/services.js';
 import { PolicyPaymentsService } from './policy-payments.js';
 import type { ScanRepository } from '../repositories/types.js';
 import { AccountService } from './accounts.js';
@@ -30,6 +31,8 @@ export type WebappDeps = {
   now?: () => number;
   /** How each invitation reaches its invitee (DN-13 §4.6); none is told without one. */
   notifier?: InvitationNotifier;
+  /** Insurance claims (DN-15), when CLAIMS_ENABLED; without them their routes answer 501 and `/me` does not name them. */
+  claims?: ClaimsConfigDeps;
 };
 
 /**
@@ -47,6 +50,8 @@ export type WebappServices = {
   admin: AdminService;
   /** The payment of policies (Prompt 21), on the same provider and webhook as the platform subscription. */
   policies: PolicyPaymentsService;
+  /** Insurance claims (DN-15); absent while they are off. */
+  claims?: ClaimsServices;
   /** What the webapp was built on: its store, the scans and assessments it claims, the billing provider. */
   readonly deps: Readonly<WebappDeps>;
   /**
@@ -75,7 +80,7 @@ export function composeWebapp(deps: WebappDeps, options: { auditAsSystem?: boole
   const organizations = new OrganizationService({ access, orgs: repo, analyses: repo, claimTickets: repo, deletions: repo, audit,
     auditLog: repo, auditNames, scans: deps.scans, assessments: deps.assessments, sessionSecret: deps.sessionSecret,
     isDurableScan: deps.isDurableScan, bindingEnabled: deps.bindingEnabled, ensureProfile, clock });
-  accounts = new AccountService({ profiles: repo, orgs: repo, admins: repo, organizations,
+  accounts = new AccountService({ profiles: repo, orgs: repo, admins: repo, organizations, opsRoles: deps.claims?.repository,
     enrollableInvitation: token => memberships.enrollableInvitation(token), authAdmin: deps.authAdmin, clock });
   memberships = new MembershipService({ access, members: repo, invitations: repo, orgs: repo, profiles: repo, organizations,
     ensureProfile, audit, notifier: deps.notifier ?? NO_INVITATION_NOTIFIER, appBaseUrl: deps.appBaseUrl, clock });
@@ -85,6 +90,8 @@ export function composeWebapp(deps: WebappDeps, options: { auditAsSystem?: boole
     appBaseUrl: deps.appBaseUrl, clock, policies: () => policies });
   const admin = new AdminService({ access, orgs: repo, members: repo, analyses: repo, deletions: repo, subscriptions: repo, plans: repo,
     auditLog: repo, audit, auditNames, memberships, actionPlan, billing, provider: deps.billing, clock });
-  return { access, accounts, organizations, memberships, billing, actionPlan, admin, policies, deps,
+  const claims = deps.claims && composeClaims(deps.claims, { access, appBaseUrl: deps.appBaseUrl, clock, policies: deps.assessments,
+    ensureProfile, repository: repo });
+  return { access, accounts, organizations, memberships, billing, actionPlan, admin, policies, claims, deps,
     asSystem: () => composeWebapp({ ...deps, notifier: undefined }, { auditAsSystem: true }) };
 }

@@ -3,6 +3,7 @@ import type { AppUser } from './auth.js';
 import { AuthAdminUnavailable, type AuthAdmin } from './auth-admin.js';
 import { timestampOf, type Clock } from './common.js';
 import { fail, orConflict } from './failure.js';
+import type { ClaimsRepository } from '../claims/types.js';
 import type { OrganizationService } from './organizations.js';
 import type { OrganizationsRepository, PlatformAdminsRepository, ProfilesRepository } from './types.js';
 
@@ -23,6 +24,8 @@ export type AccountDeps = {
    * modes. Only POST /auth/enroll and DELETE /me need it; compose always passes one.
    */
   authAdmin?: AuthAdmin;
+  /** Who holds a claims role at ARCA. Present exactly when insurance claims are on. */
+  opsRoles?: Pick<ClaimsRepository, 'opsRoles'>;
   clock: Clock;
 };
 
@@ -33,9 +36,11 @@ export class AccountService {
   async me(user: AppUser): Promise<MeResponse> {
     await this.ensureProfile(user);
     const memberships = (await this.deps.orgs.listOrganizationsForUser(user.userId)).filter(({ org }) => org.deleted_at === null);
+    const opsRoles = await this.deps.opsRoles?.opsRoles(user.userId);
     return { user: { id: user.userId, email: user.email },
       organizations: await Promise.all(memberships.map(({ org, role }) => this.deps.organizations.view(org, role))),
-      platformAdmin: await this.deps.admins.isPlatformAdmin(user.userId) };
+      platformAdmin: await this.deps.admins.isPlatformAdmin(user.userId),
+      ...(opsRoles ? { claimsEnabled: true } : {}), ...(opsRoles?.length ? { opsRoles } : {}) };
   }
 
   /**

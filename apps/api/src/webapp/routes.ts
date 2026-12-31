@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { AttachAnalysisRequest, BillingSyncRequest, CheckoutSessionRequest, CreateActionRequest, CreateClaimRequest, CreateOrgWithProfileRequest,
   DeletionRequestBody, EnrollRequest, InviteRequest, ReviewRequest, SetRoleRequest, UpdateActionRequest, UpdateOrgRequest,
   UpdatePlanRequest } from '@arca/contracts';
+import { ClaimFailure } from '../claims/failure.js';
+import { claimsRoutes } from '../claims/routes.js';
 import { WindowLimiter } from '../http/rate-limit.js';
 import { AuthUnavailable, type AppAuth, type AppUser } from './auth.js';
 import { WebhookRejected } from './billing-events.js';
@@ -12,7 +14,8 @@ import type { WebappServices } from './services.js';
 
 // Every path the private webapp answers on (DN-10 §4.7, DN-11 §4.9, DN-13 §7.2). Production answers 501 on all of them unless
 // WEBAPP_ENABLED=true.
-const WEBAPP_PATHS = ['/me', '/claims', '/plans', '/auth/*', '/orgs', '/orgs/*', '/invitations/*', '/admin/*', '/billing/*'] as const;
+const WEBAPP_PATHS = ['/me', '/claims', '/plans', '/auth/*', '/orgs', '/orgs/*', '/invitations/*', '/admin/*', '/billing/*', '/notifications',
+  '/notifications/*'] as const;
 
 // DN-13 §7.4, per process, over an hour. Enrolling creates an Auth user and lets a code be mailed to that address; closing an account
 // deletes one.
@@ -31,7 +34,7 @@ const sha256 = (value: string) => createHash('sha256').update(value).digest('hex
 
 /** The HTTP status of every way the webapp refuses a request: the services speak only in codes, and this is the one translation. */
 export const FAILURE_STATUS = { invalid_request: 400, unauthorized: 401, payment_required: 402, forbidden: 403, not_found: 404,
-  conflict: 409, gone: 410, rate_limited: 429, billing_unavailable: 502, auth_unavailable: 503 } as const satisfies Record<FailureCode, number>;
+  conflict: 409, gone: 410, too_large: 413, unsupported_type: 415, unprocessable: 422, rate_limited: 429, billing_unavailable: 502, auth_unavailable: 503 } as const satisfies Record<FailureCode, number>;
 
 // A page of the audit log (DN-11 §4.3, §4.5): `before` is the seq the previous page ended on; a limit out of range is a 400.
 const auditPage = (max: number, fallback: number) => z.object({
@@ -54,7 +57,7 @@ export function webappRoutes(deps: { services: WebappServices; auth: AppAuth; cl
   app.onError((error, c) => {
     if (error instanceof WebappFailure) {
       if (error.retryAfter) c.header('Retry-After', String(error.retryAfter));
-      return c.json({ error: error.code, message: error.message }, FAILURE_STATUS[error.code]);
+      return c.json({ error: error instanceof ClaimFailure ? error.claimCode : error.code, message: error.message }, FAILURE_STATUS[error.code]);
     }
     // The verifier holds no key yet (Supabase unreachable since the start): 503, never a 401 that would sign the user out.
     if (error instanceof AuthUnavailable) return c.json({ error: 'auth_unavailable', message: error.message }, 503);
@@ -176,6 +179,9 @@ export function webappRoutes(deps: { services: WebappServices; auth: AppAuth; cl
   }));
   app.get('/orgs/:id/activity', signedIn(async (c, me) =>
     c.json(await services.organizations.activity(me, param(c, 'id'), query(c, auditPage(200, 50))))));
+
+  // Insurance claims (DN-15): the firm's, ARCA's console and the bell.
+  claimsRoutes(app, services.claims, { signedIn, body, query, param, notConfigured });
 
   // The platform admin is checked before the body, so anyone else gets the same 403 whatever they send.
   app.get('/admin/organizations', platformAdmin(async c => c.json(await services.admin.listOrganizations())));

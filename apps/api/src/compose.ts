@@ -30,6 +30,8 @@ import { composeWebapp } from './webapp/services.js';
 import { REAL_WEBAPP_ADAPTERS, type RealWebappAdapters, type StorageClient } from './webapp/real-adapters.js';
 import type { ReconcileReport } from './webapp/billing-events.js';
 import type { WebappRepository } from './webapp/types.js';
+import { SimulatedClaims } from './claims/debug.js';
+import type { SweepReport } from './claims/sweep.js';
 import { SpendWatch } from './pipeline/spend-alert.js';
 
 /**
@@ -44,12 +46,15 @@ function simulatedWebapp(env: ReturnType<typeof loadEnv>, scans: RoutingScanRepo
   const mailer = new MemoryMailer();
   // Enrolling and closing accounts act on a simulated Auth whose users have the simulated login's ids (DN-13 T7, T11).
   const authAdmin = new InMemoryAuthAdmin(mockUserIdFor);
+  const claims = env.claimsEnabled ? new SimulatedClaims({ audit: repository, apiOrigin: env.apiOrigin }) : undefined;
   // One set of services per webapp: the routes, the debug tools and the reconciliation share its queues and limits.
   const services = composeWebapp({ repository, scans, assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET,
     appBaseUrl: env.APP_BASE_URL, bindingEnabled: env.bindingEnabled, authAdmin, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }),
+    claims: claims && { repository: claims.repository, documents: claims.documents, clock: claims.clock, mailer, emailFrom: env.emailFrom,
+      retentionDays: env.CLAIMS_RETENTION_DAYS ?? null },
     // A scan with an injected fault lives in memory only, so it can never belong to an organization.
     isDurableScan: scanId => !scans.isIsolated(scanId) });
-  return { repository, billing, services, mailer, authAdmin, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
+  return { repository, billing, services, mailer, authAdmin, claims, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
 }
 
 /**
@@ -62,6 +67,7 @@ async function realWebapp(env: ReturnType<typeof loadEnv>, adapters: RealWebappA
   const missing = [...(adapters.repository ? [] : ['the Supabase webapp repository (DN-13 T4)']),
     ...(adapters.authAdmin ? [] : ['the Supabase Auth admin (DN-13 T7)']),
     ...(adapters.billing ? [] : ['the Stripe billing provider (DN-13 T14)']),
+    ...(env.claimsEnabled && !(adapters.claims && adapters.claimDocuments) ? ['the claims store and its files (DN-15)'] : []),
     ...(env.emailProvider === 'ses' && !adapters.sesSendEmail ? ['the SES sender (see SesMailer)'] : [])];
   if (missing.length) {
     throw new Error(`The real webapp cannot start without ${missing.join(', ')}, handed to compose as RealWebappAdapters. `
@@ -77,7 +83,12 @@ async function realWebapp(env: ReturnType<typeof loadEnv>, adapters: RealWebappA
   const client = deps.client();
   const repository = adapters.repository!(client);
   await requireCatalogPrices(env, repository, billing);
+  const documents = env.claimsEnabled ? adapters.claimDocuments!({ url: env.SUPABASE_URL!, key: env.supabaseKey!, bucket: env.CLAIMS_BUCKET }) : null;
+  // A bucket anyone could read must never receive a file.
+  await documents?.assertPrivate();
   const services = composeWebapp({ repository, authAdmin: adapters.authAdmin!(client), scans: deps.scans,
+    claims: documents ? { repository: adapters.claims!(client), documents, mailer, emailFrom: env.emailFrom,
+      retentionDays: env.CLAIMS_RETENTION_DAYS ?? null } : undefined,
     assessments: deps.assessments, billing, sessionSecret: env.SESSION_TOKEN_SECRET, appBaseUrl: env.APP_BASE_URL,
     isDurableScan: deps.isDurableScan, bindingEnabled: env.bindingEnabled, notifier: new MailInvitationNotifier({ mailer, from: env.emailFrom }) });
   return { services, auth };
@@ -143,7 +154,9 @@ export async function compose(env: ReturnType<typeof loadEnv>,
   recoverAssessments: () => Promise<void>; repository: ScanRepository; apify: ApifyClient | null; banner: string;
   clientIps: WeakMap<Request, string>;
   /** The real webapp's daily Stripe reconciliation (DN-13 §9.5), for the process to schedule; null without the real webapp. */
-  reconcileBilling: (() => Promise<ReconcileReport>) | null }> {
+  reconcileBilling: (() => Promise<ReconcileReport>) | null;
+  /** The timer of insurance claims, for the process to schedule; null while they are off. */
+  sweepClaims: (() => Promise<SweepReport>) | null }> {
   const mode = env.mode;
   const storageClient = !storage && env.storageBackend === 'supabase' ? createStorageClient(env.SUPABASE_URL!, env.supabaseKey!) : null;
   const durable = storage?.scans ?? (storageClient ? new SupabaseRepository(storageClient) : new InMemoryRepository());
@@ -235,8 +248,11 @@ export async function compose(env: ReturnType<typeof loadEnv>,
     + (simulated && env.storageBackend !== 'memory' ? ' webapp=simulated-in-memory' : '')
     + (env.webapp === 'real' ? ` webapp=real stripe=${env.stripeMode} email=${env.emailProvider}` : '')
     + (mode === 'production' ? '' : ` (debug routes on ${listenHostname(mode)} only)`)
+    + (env.webapp === 'real' && env.claimsEnabled ? ' claims=on' : '')
     + (guards.length ? ` spend guards: ${guards.join(', ')}` : '')
     + (env.overridden.length ? ` overrides: ${env.overridden.join(', ')}` : '');
   const reconcileBilling = env.webapp === 'real' && webapp ? () => webapp.services.billing.reconcile() : null;
-  return { app, drain, recoverAssessments, repository, apify, banner, clientIps, reconcileBilling };
+  const claims = webapp?.services.claims;
+  return { app, drain, recoverAssessments, repository, apify, banner, clientIps, reconcileBilling,
+    sweepClaims: claims ? () => claims.sweep.run() : null };
 }
