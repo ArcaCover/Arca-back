@@ -1,6 +1,7 @@
-import type { AnswerValue, AssessmentResult, RenderedQuestion } from '@arca/contracts';
+import { isUnderwritingResult, type AnswerValue, type AssessmentResult, type OpsRole, type RenderedQuestion } from '@arca/contracts';
 import { DebugSeedResponse } from '@arca/contracts/debug';
 import type { AssessmentService } from '../assessment/service.js';
+import type { SimulatedClaims } from '../claims/debug.js';
 import type { ScanRecord } from '../repositories/types.js';
 import type { AppUser, MockAppAuth } from '../webapp/auth.js';
 import type { MockBillingProvider } from '../webapp/billing.js';
@@ -13,6 +14,9 @@ const NAME = 'Robust Law (demo)';
 const OWNER = 'owner@demo.arca.example';
 const INVITED = [['admin@demo.arca.example', 'admin'], ['member@demo.arca.example', 'member'], ['viewer@demo.arca.example', 'viewer']] as const;
 const PLATFORM_ADMIN = 'ops@demo.arca.example';
+/** ARCA's side of insurance claims (DN-15 §10): a person for each operations role. */
+const STAFF: ReadonlyArray<readonly [email: string, role: OpsRole]> = [['handler@demo.arca.example', 'claims_handler'],
+  ['lead@demo.arca.example', 'claims_lead'], ['underwriter@demo.arca.example', 'underwriter']];
 // Fewer would leave the demo little to mark, assign and filter in the action plan.
 const MIN_ACTIONS = 3;
 const MAX_ANSWERS = 50;
@@ -23,9 +27,11 @@ export type SeedDeps = {
   runScan(email: string, domain: string): Promise<{ scan: ScanRecord; sessionToken: string }>;
   assessments: AssessmentService;
   auth: MockAppAuth; billing: MockBillingProvider; services: WebappServices; repository: InMemoryWebappRepository;
+  /** Present while insurance claims are on: the demo firm then holds a policy, and ARCA has its people. */
+  claims?: SimulatedClaims;
 };
 /** What the debug tools remember of a seed: the organization and the users it let in. */
-export type SeededDemo = { orgId: string; members: AppUser[]; platformAdmin: AppUser };
+export type SeededDemo = { orgId: string; members: AppUser[]; platformAdmin: AppUser; staff: AppUser[] };
 
 const unanswerable = (question: RenderedQuestion) => new Error(`Question ${question.id} (${question.type}) has nothing to choose from`);
 
@@ -103,8 +109,8 @@ export async function seedDemo(deps: SeedDeps): Promise<SeededDemo> {
   for (const [email, role] of INVITED) invited.push({ email, role, member: await user(email) });
   const platformAdmin = await user(PLATFORM_ADMIN);
   const { scan, sessionToken } = await deps.runScan(OWNER, DOMAIN);
-  const { actionPlan } = await completeAssessment(deps.assessments, scan);
-  if (actionPlan.length < MIN_ACTIONS) throw new Error(`The assessment left ${actionPlan.length} actions; the demo needs ${MIN_ACTIONS}`);
+  const result = await completeAssessment(deps.assessments, scan);
+  if (result.actionPlan.length < MIN_ACTIONS) throw new Error(`The assessment left ${result.actionPlan.length} actions; the demo needs ${MIN_ACTIONS}`);
   const { claimId } = await services.organizations.issueClaim(sessionToken);
 
   const org = await services.organizations.createOrganization(owner, { name: NAME, claimId });
@@ -119,14 +125,43 @@ export async function seedDemo(deps: SeedDeps): Promise<SeededDemo> {
     members.push(member);
   }
   await deps.repository.grantPlatformAdmin(platformAdmin.userId, platformAdmin.userId);
-  return { orgId: org.id, members, platformAdmin };
+  const staff: AppUser[] = [];
+  if (deps.claims) {
+    await buyPolicy(deps, result);
+    staff.push(...await seedClaimsStaff(deps.auth, deps.repository, deps.claims));
+  }
+  return { orgId: org.id, members, platformAdmin, staff };
+}
+
+/** The demo firm's policy, bought as a firm buys it: its first limit, paid in the simulated checkout. A quote is needed, and binding. */
+async function buyPolicy(deps: SeedDeps, result: AssessmentResult): Promise<void> {
+  const limit = isUnderwritingResult(result) && result.outcome.type === 'quote' ? result.outcome.quote.limits[0] : undefined;
+  if (!limit?.paymentOptions) return;
+  const { checkoutUrl } = await deps.assessments.checkoutPolicy(result.assessmentId, { limitAmount: limit.limit, paymentOption: 'annual' }, OWNER);
+  const paid = checkoutUrl && deps.billing.payPolicy(new URL(checkoutUrl).searchParams.get('session') ?? '');
+  if (!paid) throw new Error('The demo policy could not be paid');
+  await deps.services.policies.settle(paid.policyId, { sessionId: paid.sessionId, subscriptionId: paid.subscriptionId });
+}
+
+/** A person of ARCA for each operations role, with the identity the simulated login gives their email. */
+export async function seedClaimsStaff(auth: MockAppAuth, repository: InMemoryWebappRepository, claims: SimulatedClaims): Promise<AppUser[]> {
+  const at = new Date(claims.clock()).toISOString();
+  const staff: AppUser[] = [];
+  for (const [email, role] of STAFF) {
+    const { user } = await auth.issue(email);
+    await repository.upsertProfile({ user_id: user.userId, email: user.email, full_name: null, last_org_id: null, created_at: at });
+    await claims.repository.grantOpsRole(user.userId, role, null, { actor: { actor_kind: 'system', actor_user_id: null }, at });
+    staff.push(user);
+  }
+  return staff;
 }
 
 /**
  * The seeded organization as the demo left it: its current name, and each seeded user with the role they hold now, or left out once
  * removed. Null when it is gone or deleted. Never a token: signing in goes through the mock login.
  */
-export async function describeDemo(repository: InMemoryWebappRepository, seeded: SeededDemo): Promise<DebugSeedResponse | null> {
+export async function describeDemo({ repository, claims }: Pick<SeedDeps, 'repository' | 'claims'>, seeded: SeededDemo)
+  : Promise<DebugSeedResponse | null> {
   const org = await repository.getOrganization(seeded.orgId);
   if (!org || org.deleted_at !== null) return null;
   const users: DebugSeedResponse['users'] = [];
@@ -135,5 +170,8 @@ export async function describeDemo(repository: InMemoryWebappRepository, seeded:
     if (membership) users.push({ email, role: membership.role });
   }
   if (await repository.isPlatformAdmin(seeded.platformAdmin.userId)) users.push({ email: seeded.platformAdmin.email, role: 'platform_admin' });
+  for (const { userId, email } of seeded.staff) {
+    for (const role of await claims?.repository.opsRoles(userId) ?? []) users.push({ email, role });
+  }
   return DebugSeedResponse.parse({ organization: { id: org.id, name: org.name }, users });
 }

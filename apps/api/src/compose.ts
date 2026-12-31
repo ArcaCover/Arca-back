@@ -31,6 +31,7 @@ import { REAL_WEBAPP_ADAPTERS, type RealWebappAdapters, type StorageClient } fro
 import type { ReconcileReport } from './webapp/billing-events.js';
 import type { WebappRepository } from './webapp/types.js';
 import { SimulatedClaims } from './claims/debug.js';
+import { seedClaimsFirm } from './debug/claims-firm.js';
 import type { SweepReport } from './claims/sweep.js';
 import { SpendWatch } from './pipeline/spend-alert.js';
 
@@ -54,7 +55,12 @@ function simulatedWebapp(env: ReturnType<typeof loadEnv>, scans: RoutingScanRepo
       retentionDays: env.CLAIMS_RETENTION_DAYS ?? null },
     // A scan with an injected fault lives in memory only, so it can never belong to an organization.
     isDurableScan: scanId => !scans.isIsolated(scanId) });
-  return { repository, billing, services, mailer, authAdmin, claims, auth: new MockAppAuth(env.SESSION_TOKEN_SECRET) };
+  const auth = new MockAppAuth(env.SESSION_TOKEN_SECRET);
+  // Mock's demo seed buys its policy through the real flow. In live-debug that flow scans a real site, and the policy of an
+  // organization that lives in memory could not be written beside the real ones, so claims get a firm of their own there.
+  const claimsFirm = claims && env.mode === 'live-debug'
+    ? () => seedClaimsFirm({ auth, repository, claims, policies: assessments.overlay }) : undefined;
+  return { repository, billing, services, mailer, authAdmin, claims, claimsFirm, auth };
 }
 
 /**
@@ -178,6 +184,7 @@ export async function compose(env: ReturnType<typeof loadEnv>,
   const webapp = simulated ?? (env.webapp === 'real' ? await realWebapp(env, adapters, {
     client: () => storageClient ?? createStorageClient(env.SUPABASE_URL!, env.supabaseKey!), scans: repository,
     assessments: assessmentRepository, isDurableScan: scans ? scanId => !scans.isIsolated(scanId) : undefined }) : undefined);
+  await simulated?.claimsFirm?.();
   await repository.recoverInterrupted(interruptedBefore(env.PIPELINE_TIMEOUT_MS));
   // The fixtures read the website in mock; otherwise the configured provider does. /__debug/mode reports this very value.
   const evidence = env.sourceMode === 'mock' ? 'mock' as const : env.WEBSITE_EVIDENCE_PROVIDER;

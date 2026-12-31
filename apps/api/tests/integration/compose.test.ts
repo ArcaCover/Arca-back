@@ -14,6 +14,8 @@ import { ApifyClient } from '../../src/pipeline/apify-client.js';
 import { AVVO_ACTOR } from '../../src/pipeline/directories.js';
 import { DEFAULT_SIGNAL_LLM_MODEL } from '../../src/pipeline/llm-endpoint.js';
 import { OPENAI_EVIDENCE_MODEL } from '../../src/pipeline/website-evidence-provider.js';
+import { MemoryDocumentStore } from '../../src/claims/document-store.js';
+import { InMemoryClaimsRepository } from '../../src/claims/in-memory.js';
 import { MockAppAuth, SupabaseJwtAuth } from '../../src/webapp/auth.js';
 import { InMemoryAuthAdmin } from '../../src/webapp/auth-admin.js';
 import { MockBillingProvider } from '../../src/webapp/billing.js';
@@ -536,6 +538,27 @@ describe('compose: the webapp providers', () => {
     expect(refused.status).toBe(400);
     expect(await refused.json()).toEqual({ error: 'invalid_signature', message: expect.any(String) });
     expect(refused.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it('starts insurance claims only with their store and a private bucket, and runs their timer only when they are on', async () => {
+    const project = await supabaseProject();
+    const { seam } = adapters(project);
+    const on = loadEnv({ ...realLiveDebug, CLAIMS_ENABLED: 'true' });
+    const claims = () => new InMemoryClaimsRepository(new InMemoryWebappRepository(DEFAULT_PLANS));
+    const files = new MemoryDocumentStore({ linkBaseUrl: 'http://localhost:8080/files' });
+    await expect(compose(on, undefined, { ...seam, claims, claimDocuments: undefined })).rejects.toThrow(/the claims store and its files/);
+    const bucketIsPublic = Object.assign(new MemoryDocumentStore({ linkBaseUrl: 'http://localhost:8080/files' }),
+      { assertPrivate: async () => { throw new Error('The bucket is public'); } });
+    await expect(compose(on, undefined, { ...seam, claims, claimDocuments: () => bucketIsPublic })).rejects.toThrow('The bucket is public');
+    const started = await compose(on, undefined, { ...seam, claims, claimDocuments: () => files });
+    expect(started.banner).toContain(' claims=on');
+    expect(started.sweepClaims).not.toBeNull();
+    // Off, which is the default of a real webapp, nothing of claims is built or asked for.
+    const off = await compose(loadEnv(realLiveDebug), undefined, { ...seam, claims: undefined, claimDocuments: undefined });
+    expect(off.banner).not.toContain('claims=');
+    expect(off.sweepClaims).toBeNull();
+    // What ships has both.
+    expect(REAL_WEBAPP_ADAPTERS).toMatchObject({ claims: expect.any(Function), claimDocuments: expect.any(Function) });
   });
 
   it('refuses to start against a project without asymmetric signing keys, and starts anyway while Supabase is unreachable', async () => {

@@ -118,6 +118,8 @@ export class InMemoryAssessmentRepository implements AssessmentRepository {
   constructor(private readonly policySequence: { next: number } = { next: 1 }) {}
   /** Forgets everything, the policy sequence included. The debug reset uses it; production never calls it. */
   clear(): void { this.records.clear(); this.byScan.clear(); this.events.length = 0; this.policies.clear(); this.policySequence.next = 1; }
+  /** A policy written as it is, without its assessment: the debug firm's, where no real scan stands behind it (DN-15 §10). */
+  putPolicy(policy: PolicyRecord): void { this.policies.set(policy.assessment_id, structuredClone(policy)); }
   /** The sequence, for a second store that must not number a policy the first one already numbered. */
   get sequence() { return this.policySequence; }
   async create(record: AssessmentRecord) {

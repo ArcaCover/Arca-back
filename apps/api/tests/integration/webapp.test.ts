@@ -861,7 +861,9 @@ describe('the mock login and payment', () => {
 describe('the demo seed', () => {
   const DEMO = 'demo.arca.example';
   const SEEDED_USERS = [{ email: `owner@${DEMO}`, role: 'owner' }, { email: `admin@${DEMO}`, role: 'admin' },
-    { email: `member@${DEMO}`, role: 'member' }, { email: `viewer@${DEMO}`, role: 'viewer' }, { email: `ops@${DEMO}`, role: 'platform_admin' }];
+    { email: `member@${DEMO}`, role: 'member' }, { email: `viewer@${DEMO}`, role: 'viewer' }, { email: `ops@${DEMO}`, role: 'platform_admin' },
+    { email: `handler@${DEMO}`, role: 'claims_handler' }, { email: `lead@${DEMO}`, role: 'claims_lead' },
+    { email: `underwriter@${DEMO}`, role: 'underwriter' }];
   async function seed(s: Awaited<ReturnType<typeof mockApp>>) {
     const reply = await s.call('POST', '/__debug/seed', { debug: true });
     expect(reply.status).toBe(200);
@@ -940,7 +942,7 @@ describe('the demo seed', () => {
       .toBe(200);
     expect((await s.call('DELETE', `/orgs/${orgId}/members/${member.user.userId}`, { token: owner.token })).status).toBe(204);
     expect(await seed(s)).toEqual({ organization: { id: orgId, name: 'Robust Law (renamed)' }, users: [SEEDED_USERS[0], SEEDED_USERS[1],
-      { email: `viewer@${DEMO}`, role: 'member' }, SEEDED_USERS[4]] });
+      { email: `viewer@${DEMO}`, role: 'member' }, ...SEEDED_USERS.slice(4)] });
     expect((await organizations(s)).map(org => org.id)).toEqual([orgId]);
     // Deleted: ARCA approves the owner's request, and the next seed builds a new organization.
     const request = await s.call('POST', `/orgs/${orgId}/deletion-request`, { token: owner.token, body: { reason: 'The demo is over' } });
@@ -1005,7 +1007,8 @@ describe('the demo seed', () => {
     expect(await late.json()).toEqual({ error: 'timeout', message: expect.any(String) });
     release();
     const seeded = await until(async () => post(), response => response.status === 200);
-    expect(DebugSeedResponse.parse(await seeded.json()).users).toEqual(SEEDED_USERS);
+    // Built by hand without insurance claims, so nobody of the claims team is seeded.
+    expect(DebugSeedResponse.parse(await seeded.json()).users).toEqual(SEEDED_USERS.slice(0, 5));
     expect(await repository.listOrganizations()).toHaveLength(1);
   });
 });

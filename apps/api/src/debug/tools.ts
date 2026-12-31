@@ -72,7 +72,9 @@ export function createDebugTools(options: {
    * invitations the simulated webapp sent; a reset forgets them with the rest of its memory.
    */
   webapp?: { auth: MockAppAuth; billing: MockBillingProvider; services: WebappServices; repository: InMemoryWebappRepository;
-    mailer?: MemoryMailer; authAdmin?: InMemoryAuthAdmin; claims?: SimulatedClaims };
+    mailer?: MemoryMailer; authAdmin?: InMemoryAuthAdmin; claims?: SimulatedClaims;
+    /** Builds the firm claims are tried with where the demo seed does not exist (live-debug); a reset builds it again. */
+    claimsFirm?: () => Promise<void> };
   /** How long a seed request waits before it answers 504; the run itself goes on. */
   seedTimeoutMs?: number;
 }): DebugTools {
@@ -92,11 +94,11 @@ export function createDebugTools(options: {
     if (seeding) return seeding;
     const epoch = resets;
     const run = (async () => {
-      const current = seeded && await describeDemo(deps.repository, seeded);
+      const current = seeded && await describeDemo(deps, seeded);
       if (current) return current;
       const fresh = await seedDemo(deps);
       if (epoch === resets) seeded = fresh;
-      const described = await describeDemo(deps.repository, fresh);
+      const described = await describeDemo(deps, fresh);
       if (!described) throw new Error('The demo organization was gone as soon as it was seeded');
       return described;
     })();
@@ -173,7 +175,7 @@ export function createDebugTools(options: {
       // the same real scan be claimed again instead of paying for another. The scans and assessments held in memory only in
       // mock (DN-09 5.2). Supabase is never touched. The isolated ids are never forgotten, so a wiped injected scan answers
       // 404 and never falls through to durable storage.
-      app.post('/reset', c => {
+      app.post('/reset', async c => {
         const refused = withoutDebugHeader(c, 'A debug reset');
         if (refused) return refused;
         limiter.clear();
@@ -182,6 +184,8 @@ export function createDebugTools(options: {
         webapp?.mailer?.clear();
         webapp?.authAdmin?.clear();
         webapp?.claims?.clear();
+        webapp?.services.claims?.documents.clearLimits();
+        await webapp?.claimsFirm?.();
         if (options.mode === 'mock') {
           scans.overlay.clear();
           assessments.overlay.clear();
